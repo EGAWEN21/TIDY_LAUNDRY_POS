@@ -62,9 +62,12 @@ class PosApiController extends Controller
             'password' => 'required'
         ]);
 
-        $user = User::where('email', $request->email)->first();
+        $user = $request->user();
+        if (!$user || strcasecmp($request->string('email')->toString(), $user->email) !== 0) {
+            return response()->json(['data' => [], 'message' => 'Reauthentication identity does not match the active POS session.'], 403);
+        }
 
-        if (!$user || !Hash::check($request->password, $user->password)) {
+        if (!Hash::check($request->password, $user->password)) {
             return response()->json(['data' => [], 'message' => 'Invalid credentials'], 401);
         }
 
@@ -76,26 +79,20 @@ class PosApiController extends Controller
             return response()->json(['data' => [], 'message' => 'You are not authorized to access the POS.'], 403);
         }
 
-        // 1. Establish the Laravel Web Session for Dashboard Access
-        Auth::login($user);
-        $request->session()->regenerate();
-        $user->update(['current_session_id' => session()->getId()]);
-
-        // 2. Generate the Sanctum Token for Vue Axios API calls
         $user->tokens()->where('name', 'pos-pwa')->delete();
         $token = $user->createToken(
             'pos-pwa',
             ['pos:access'],
             now()->addHours(12)
         )->plainTextToken;
-        session()->put('pos_api_token', $token);
+        $request->session()->put('pos_api_token', $token);
 
         return response()->json([
             'data' => [
                 'user' => $user,
                 'token' => $token
             ],
-            'message' => 'Global login successful'
+            'message' => 'POS reauthentication successful'
         ]);
     }
 
@@ -158,7 +155,7 @@ class PosApiController extends Controller
 
     public function syncCustomers(\App\Http\Requests\SyncCustomersRequest $request)
     {
-        $customers = $request->input('customers', []);
+        $customers = $request->validated('customers', []);
         $syncedIds = [];
         $canonicalUuids = [];
         $failedIds = [];

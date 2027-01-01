@@ -6,7 +6,10 @@ use Livewire\Component;
 use App\Models\User;
 use App\Models\Translation;
 use App\Models\UserRole;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class StaffList extends Component
@@ -19,6 +22,8 @@ class StaffList extends Component
     public $is_active = 1;
     public $staffs;
     public $staff;
+    #[Locked]
+    public $staff_id;
     public $search = '';
     public $lang;
     public $is_active_edit = true;
@@ -69,6 +74,7 @@ class StaffList extends Component
         $this->can_view_all_customers = false;
         $this->viewable_staff_customers_ids = [];
         $this->staff = null;
+        $this->staff_id = null;
         if (count($this->roles) > 0) {
             $this->user_role = $this->roles->first()->id;
         }
@@ -76,26 +82,22 @@ class StaffList extends Component
     }
     public function save()
     {
+        Gate::authorize('user_create');
         $this->validate([
             'name' => 'required',
             'phone' => 'required',
-            'user_role' => 'required',
+            'user_role' => ['required', Rule::exists('user_roles', 'id')],
             'email' => 'required|email|unique:users,email,NULL,id,deleted_at,NULL',
             'password' => 'required'
         ]);
-        $viewable_staff_orders = null;
-        if ($this->can_view_all_orders) {
-            $viewable_staff_orders = 'all';
-        } elseif (!empty($this->viewable_staff_ids)) {
-            $viewable_staff_orders = implode(',', $this->viewable_staff_ids);
-        }
-
-        $viewable_staff_customers = null;
-        if ($this->can_view_all_customers) {
-            $viewable_staff_customers = 'all';
-        } elseif (!empty($this->viewable_staff_customers_ids)) {
-            $viewable_staff_customers = implode(',', $this->viewable_staff_customers_ids);
-        }
+        $viewable_staff_orders = $this->visibilityValue(
+            $this->can_view_all_orders,
+            $this->viewable_staff_ids,
+        );
+        $viewable_staff_customers = $this->visibilityValue(
+            $this->can_view_all_customers,
+            $this->viewable_staff_customers_ids,
+        );
 
         User::create([
             'name'  => $this->name,
@@ -118,14 +120,8 @@ class StaffList extends Component
 
     public function toggle($id)
     {
-        $staff = User::find($id);
-        if (!$staff) {
-            return;
-        }
-        if ($staff->user_type == 1 && (!\Illuminate\Support\Facades\Auth::check() || \Illuminate\Support\Facades\Auth::user()->user_type != 1)) {
-            $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized to modify Super Admin.']);
-            return;
-        }
+        Gate::authorize('user_edit');
+        $staff = $this->staffQuery()->findOrFail($id);
         if ($staff->is_active == 1) {
             $staff->is_active = 0;
             $staff->revokeAccessArtifacts();
@@ -143,18 +139,10 @@ class StaffList extends Component
 
     public function edit($id)
     {
+        Gate::authorize('user_edit');
         $this->resetErrorBag();
-        $this->staff = User::find($id);
-        if (!$this->staff) {
-            $this->dispatch('alert', ['type' => 'error', 'message' => 'Staff not found.']);
-            $this->dispatch('closemodal');
-            return;
-        }
-        if ($this->staff->user_type == 1 && (!\Illuminate\Support\Facades\Auth::check() || \Illuminate\Support\Facades\Auth::user()->user_type != 1)) {
-            $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized to edit Super Admin.']);
-            $this->dispatch('closemodal');
-            return;
-        }
+        $this->staff = $this->staffQuery()->findOrFail($id);
+        $this->staff_id = $this->staff->id;
         $this->name = $this->staff->name;
         $this->email = $this->staff->email;
         $this->phone = $this->staff->phone;
@@ -174,45 +162,38 @@ class StaffList extends Component
 
     public function update()
     {
-        if (!$this->staff || ($this->staff->user_type == 1 && (!\Illuminate\Support\Facades\Auth::check() || \Illuminate\Support\Facades\Auth::user()->user_type != 1))) {
-            $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized to modify Super Admin.']);
-            return;
-        }
+        Gate::authorize('user_edit');
+        $staff = $this->staffQuery()->findOrFail($this->staff_id);
         $this->validate([
             'name' => 'required',
-            'user_role' => 'required',
+            'user_role' => ['required', Rule::exists('user_roles', 'id')],
             'phone' => 'required',
-            'email' => 'required|email|unique:users,email,' . $this->staff->id . ',id,deleted_at,NULL',
+            'email' => 'required|email|unique:users,email,' . $staff->id . ',id,deleted_at,NULL',
         ]);
-        $this->staff->name = $this->name;
-        $this->staff->email = $this->email;
-        $this->staff->phone = $this->phone;
-        $this->staff->role_id = $this->user_role;
-        $this->staff->is_active = $this->is_active_edit ?? 0;
-        if ($this->staff->is_active == 0) {
-            $this->staff->revokeAccessArtifacts();
+        $staff->name = $this->name;
+        $staff->email = $this->email;
+        $staff->phone = $this->phone;
+        $staff->role_id = $this->user_role;
+        $staff->is_active = $this->is_active_edit ?? 0;
+        if ($staff->is_active == 0) {
+            $staff->revokeAccessArtifacts();
         }
 
-        $viewable_staff_orders = null;
-        if ($this->can_view_all_orders) {
-            $viewable_staff_orders = 'all';
-        } elseif (!empty($this->viewable_staff_ids)) {
-            $viewable_staff_orders = implode(',', $this->viewable_staff_ids);
-        }
-        $this->staff->viewable_staff_orders = $viewable_staff_orders;
-
-        $viewable_staff_customers = null;
-        if ($this->can_view_all_customers) {
-            $viewable_staff_customers = 'all';
-        } elseif (!empty($this->viewable_staff_customers_ids)) {
-            $viewable_staff_customers = implode(',', $this->viewable_staff_customers_ids);
-        }
-        $this->staff->viewable_staff_customers = $viewable_staff_customers;
+        $staff->viewable_staff_orders = $this->visibilityValue(
+            $this->can_view_all_orders,
+            $this->viewable_staff_ids,
+            $staff->id,
+        );
+        $staff->viewable_staff_customers = $this->visibilityValue(
+            $this->can_view_all_customers,
+            $this->viewable_staff_customers_ids,
+            $staff->id,
+        );
 
         if ($this->password != '') {
-            $this->staff->password = Hash::make($this->password);
+            $staff->password = Hash::make($this->password);
         }
-        $this->staff->save();
+        $staff->save();
         $this->resetFields();
         $this->dispatch('closemodal');
         $this->dispatch(
@@ -223,18 +204,33 @@ class StaffList extends Component
 
     public function delete($id)
     {
-        $staff = User::find($id);
-        if (!$staff) {
-            return;
-        }
-        if ($staff->user_type == 1) {
-            $this->dispatch('alert', ['type' => 'error', 'message' => 'Cannot delete Super Admin.']);
-            return;
-        }
+        Gate::authorize('user_delete');
+        $staff = $this->staffQuery()->findOrFail($id);
 
         $staff->revokeAccessArtifacts();
         $staff->delete(); // Soft Delete
         $this->dispatch('alert', ['type' => 'success', 'message' => 'Staff moved to Recycle Bin!']);
+    }
+
+    private function staffQuery()
+    {
+        return User::query()->where('user_type', 2);
+    }
+
+    private function visibilityValue(bool $viewAll, array $submittedIds, ?int $excludedId = null): ?string
+    {
+        if ($viewAll) {
+            return 'all';
+        }
+
+        $query = $this->staffQuery()->whereIn('id', array_unique(array_map('intval', $submittedIds)));
+        if ($excludedId !== null) {
+            $query->whereKeyNot($excludedId);
+        }
+
+        $ids = $query->orderBy('id')->pluck('id')->all();
+
+        return $ids === [] ? null : implode(',', $ids);
     }
 
 }

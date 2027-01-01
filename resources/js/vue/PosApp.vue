@@ -97,7 +97,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onErrorCaptured } from 'vue';
 import { usePosStore } from '../stores/posStore';
-import { db, getCurrentPosUserId } from '../db';
+import { getCurrentPosUserId, queueOrderAndRetireDraft } from '../db';
 import PaymentModal from './components/PaymentModal.vue';
 import CustomerModal from './components/CustomerModal.vue';
 import ProductGrid from './components/ProductGrid.vue';
@@ -272,6 +272,9 @@ const selectService = (service) => {
 };
 
 const addToCart = (service, types) => {
+  // Assign the logical order identity when the draft begins so reloads and retries retain it.
+  if (!pos.cartUuid) pos.cartUuid = generateUUID();
+
   // types is now an ARRAY of type objects for composite items
   const compositePrice = types.reduce((sum, t) => sum + parseFloat(t.price), 0);
   const compositeTypeNames = types.map(t => t.service_type_name).join(', ');
@@ -295,8 +298,13 @@ const clearAll = () => {
   pos.payments = [];
   pos.cartAddons = [];
   pos.discount = 0;
+  pos.cartDiscountType = null;
   pos.paymentNotes = '';
   pos.cartUuid = null;
+  pos.orderDate = new Date().toISOString().split('T')[0];
+  const defaultDelivery = new Date();
+  defaultDelivery.setDate(defaultDelivery.getDate() + 2);
+  pos.deliveryDate = defaultDelivery.toISOString().split('T')[0];
 };
 
 const isSyncingPrint = ref(false);
@@ -323,6 +331,7 @@ const buildOrderData = (type = 'save') => {
     tax_type: pos.settings.tax_type,
     taxable_amount: pos.cartTotal - pos.cartTax,
     total: pos.cartTotal,
+    note: pos.paymentNotes,
     status: 0,
     details: pos.cart.map(item => ({
       service_id: item.service_id,
@@ -361,53 +370,52 @@ const buildOrderData = (type = 'save') => {
 };
 
 const saveOffline = async (type = 'save') => {
-  if (getCurrentPosUserId() === null) {
+  const userId = getCurrentPosUserId();
+  if (userId === null) {
     toast.error('Your POS user identity is unavailable. Please reload before saving offline work.');
     return;
   }
+  if (pos.isSubmittingOrder) return;
+
   const orderData = buildOrderData(type);
   if (!orderData) return;
 
-  // Save to offline queue
-  const plainOrderData = JSON.parse(JSON.stringify(orderData));
-  await db.syncQueue.add({
-    user_id: getCurrentPosUserId(),
-    uuid: plainOrderData.uuid,
-    type: 'order',
-    data: plainOrderData,
-    timestamp: Date.now(),
-    status: 'pending',
-    retry_count: 0
-  });
-
-  toast.success("Order Saved Offline! It will sync automatically in the background.");
-  closeModalsAndReset();
+  pos.isSubmittingOrder = true;
+  try {
+    await pos.flushDraftPersistence();
+    const plainOrderData = JSON.parse(JSON.stringify(orderData));
+    await queueOrderAndRetireDraft(plainOrderData, userId);
+    toast.success("Order Saved Offline! It will sync automatically in the background.");
+    closeModalsAndReset();
+  } catch (error) {
+    console.error('Failed to save order to IndexedDB:', error);
+    toast.error('Order was not saved locally. Your cart is still available; free storage and try again.');
+  } finally {
+    pos.isSubmittingOrder = false;
+  }
 };
 
 const syncAndPrint = async () => {
-  if (getCurrentPosUserId() === null) {
+  const userId = getCurrentPosUserId();
+  if (userId === null) {
     toast.error('Your POS user identity is unavailable. Please reload before saving offline work.');
     return;
   }
+  if (pos.isSubmittingOrder) return;
+
   const orderData = buildOrderData('save');
   if (!orderData) return;
 
   isSyncingPrint.value = true;
+  pos.isSubmittingOrder = true;
+  let queued = false;
 
   try {
-    // 1. Temporarily save to queue
+    await pos.flushDraftPersistence();
     const plainOrderData = JSON.parse(JSON.stringify(orderData));
-    await db.syncQueue.add({
-      user_id: getCurrentPosUserId(),
-      uuid: plainOrderData.uuid,
-      type: 'order',
-      data: plainOrderData,
-      timestamp: Date.now(),
-      status: 'pending',
-      retry_count: 0
-    });
+    await queueOrderAndRetireDraft(plainOrderData, userId);
+    queued = true;
 
-    // 2. Await full sync
     const syncResult = await pos.syncOfflineData();
 
     if (!syncResult.success) {
@@ -437,10 +445,15 @@ const syncAndPrint = async () => {
 
   } catch (error) {
     console.error("Print Sync Error:", error);
-    toast.error("An error occurred while syncing. Order is saved offline.");
-    closeModalsAndReset();
+    if (queued) {
+      toast.error("An error occurred while syncing. Order is saved offline.");
+      closeModalsAndReset();
+    } else {
+      toast.error('Order was not saved locally. Your cart is still available; free storage and try again.');
+    }
   } finally {
     isSyncingPrint.value = false;
+    pos.isSubmittingOrder = false;
   }
 };
 

@@ -26,6 +26,10 @@ class ChangeOrderStatusAction
      */
     public static function execute(int $orderId, int $status, bool $isBulk = false)
     {
+        if ($status === 4) {
+            abort_unless(Auth::check() && Auth::user()->hasPermission('order_void'), 403);
+        }
+
         $order = Order::find($orderId);
         if (!$order) {
             return ['success' => false, 'message' => 'Order not found.'];

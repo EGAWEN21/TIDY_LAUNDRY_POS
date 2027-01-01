@@ -8,6 +8,7 @@ use App\Models\ServiceDetail;
 use File;
 use App\Models\ServiceType;
 use App\Models\Translation;
+use Illuminate\Support\Facades\Gate;
 use Livewire\WithFileUploads;
 use Livewire\Attributes\Title;
 
@@ -62,6 +63,7 @@ class ServiceManage extends Component
     /* upload new Icon */
     public function uploadIcon()
     {
+        Gate::authorize('service_create');
         $this->validate([
             'newIcon' => 'required|image|max:1024', // max 1MB
         ]);
@@ -83,6 +85,8 @@ class ServiceManage extends Component
     /* delete Icon */
     public function deleteIcon($filename)
     {
+        Gate::authorize('service_create');
+        $filename = $this->existingIconFilename($filename);
         // Check if icon is in use
         if (Service::where('icon', $filename)->exists()) {
             $this->dispatch('alert', ['type' => 'error', 'message' => 'Cannot delete icon because it is assigned to an existing service.']);
@@ -125,8 +129,9 @@ class ServiceManage extends Component
     /* save the service */
     public function save()
     {
+        Gate::authorize('service_create');
         $this->validate([
-            'servicetypes.*' => 'required',
+            'servicetypes.*' => 'required|exists:service_types,id',
             'prices.*'  => 'numeric|required',
             'service_name'  => 'required',
         ]);
@@ -140,9 +145,10 @@ class ServiceManage extends Component
             $this->addError('inputerror', "You must add atleast one service type");
             return 1;
         }
+        $icon = $this->validatedIconValue();
         $service = Service::create([
             'service_name'  => $this->service_name,
-            'icon'  => $this->imageicon['path'],
+            'icon'  => $icon,
             'is_active' => $this->is_active
         ]);
         foreach ($this->inputs as $key => $value) {
@@ -161,6 +167,28 @@ class ServiceManage extends Component
         );
         return redirect()->route('service');
     }
+    private function existingIconFilename($filename): string
+    {
+        abort_unless(is_string($filename) && basename($filename) === $filename, 422);
+        abort_unless(File::exists(public_path('assets/img/service-icons/' . $filename)), 404);
+
+        return $filename;
+    }
+
+    private function validatedIconValue(): string
+    {
+        $icon = $this->imageicon['path'] ?? null;
+        abort_unless(is_string($icon), 422);
+
+        if (str_contains($icon, ':')) {
+            abort_unless((bool) preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/', $icon), 422);
+
+            return $icon;
+        }
+
+        return $this->existingIconFilename($icon);
+    }
+
     /* remove the service */
     public function remove($id, $value)
     {

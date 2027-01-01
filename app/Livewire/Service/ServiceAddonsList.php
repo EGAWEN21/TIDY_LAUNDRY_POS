@@ -5,6 +5,8 @@ namespace App\Livewire\Service;
 use Livewire\Component;
 use App\Models\Addon;
 use App\Models\Translation;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class ServiceAddonsList extends Component
@@ -12,6 +14,8 @@ class ServiceAddonsList extends Component
     public $name;
     public $price;
     public $addon;
+    #[Locked]
+    public $addon_id;
     public $addons;
     public $is_active = 1;
     public $search_query;
@@ -39,6 +43,7 @@ class ServiceAddonsList extends Component
     /* create service addon */
     public function create()
     {
+        Gate::authorize('addon_create');
         $this->validate([
             'name' => 'required',
             'price' => 'required|numeric'
@@ -57,8 +62,10 @@ class ServiceAddonsList extends Component
     /* set content to edit */
     public function edit($id)
     {
+        Gate::authorize('addon_edit');
         $this->resetErrorBag();
-        $this->addon = Addon::where('id', $id)->first();
+        $this->addon = Addon::findOrFail($id);
+        $this->addon_id = $this->addon->id;
         $this->name = $this->addon->addon_name;
         $this->price = $this->addon->addon_price;
 
@@ -66,17 +73,16 @@ class ServiceAddonsList extends Component
     /* update addon */
     public function update()
     {
+        Gate::authorize('addon_edit');
         $this->validate([
             'name' => 'required',
             'price' => 'required|numeric'
         ]);
-        /* if any addon is exist */
-        if ($this->addon) {
-            $this->addon->addon_name = $this->name;
-            $this->addon->addon_price = $this->price;
-            $this->addon->is_active = $this->is_active ?? 0;
-            $this->addon->save();
-        }
+        $addon = Addon::findOrFail($this->addon_id);
+        $addon->addon_name = $this->name;
+        $addon->addon_price = $this->price;
+        $addon->is_active = $this->is_active ?? 0;
+        $addon->save();
         $this->name = '';
         $this->price = '';
         $this->addons = Addon::latest()->get();
@@ -96,9 +102,11 @@ class ServiceAddonsList extends Component
     /* delete addon */
     public function delete($id)
     {
-        if (\App\Models\OrderAddonDetail::where('addon_id', $id)->doesntExist()) {
+        Gate::authorize('addon_delete');
+        $addon = Addon::findOrFail($id);
+        if (\App\Models\OrderAddonDetail::where('addon_id', $addon->id)->doesntExist()) {
             /* if addon has any childen */
-            $addon = Addon::where('id', $id)->delete();
+            $addon->delete();
             $this->dispatch(
                 'alert',
                 ['type' => 'success',  'message' => 'AddOn deleted Successfully!']
@@ -119,6 +127,7 @@ class ServiceAddonsList extends Component
         $this->price = '';
         $this->is_active = 1;
         $this->addon = null;
+        $this->addon_id = null;
         $this->resetErrorBag();
     }
 }

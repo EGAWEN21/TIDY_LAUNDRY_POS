@@ -84,6 +84,9 @@ class User extends Authenticatable
         if ($this->user_type == 1) {
             return true;
         }
+        if (!(bool) $this->newQuery()->whereKey($this->getKey())->value('is_active')) {
+            return false;
+        }
         if (!$this->role) {
             return false;
         }

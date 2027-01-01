@@ -1,6 +1,6 @@
 # TidyPOS System Context and Product Understanding
 
-Last reviewed: 2026-07-24
+Last reviewed: 2026-10-14
 
 This is the durable product and architecture context for TidyPOS. Update it when confirmed understanding changes. Consult it before consequential work involving POS behavior, routes, synchronization, permissions, orders, finance, PWA behavior, or infrastructure.
 
@@ -121,8 +121,11 @@ The system tracks subtotal, addons, discounts, tax, taxable amount, total, paid 
 
 Controls include:
 
-- no negative payments
-- no payment above current balance
+- ordinary receipts cannot exceed the current balance
+- negative entries are restricted to authorized customer refunds or system-created payment-void reversals
+- `payment_refund` represents actual money returned to the customer
+- `payment_void` represents an auditable bookkeeping correction: preserve the original payment and create one linked equal-and-opposite reversal with actor, time, and mandatory reason
+- `payment_delete` is not an operational workflow and does not govern order-deletion cascades; permanent financial-record purge requires a separately approved retention and super-administrator process
 - registered customer required for unpaid balance
 - server-side payment validation
 - preservation of historical payments during edits unless an explicitly approved rule changes this
@@ -282,9 +285,9 @@ These questions are retained and should be raised only when a related consequent
 ### Orders, approval, and finance
 
 10. What are the formal meanings of all order statuses, including returned, rejected, cancelled, and completed?
-11. What are the rules for returns, cancellations, refunds, reversals, and ledger adjustments?
+11. Returns/cancellations and broader ledger-adjustment rules remain open. Payment refund/void/delete rules were resolved on 2026-10-14: refunds are actual money movement, voids are linked immutable reversals, and direct operational payment deletion is prohibited.
 12. What is the exact approval policy, including bypass permissions, limits, and tax/discount basis?
-13. Which historical payments may be edited, removed, or reversed?
+13. Resolved in part on 2026-10-14: historical payments are not directly removed; an authorized payment may be reversed once through a linked immutable void entry. Any edit workflow remains unapproved.
 14. Are partial payments allowed for every order type and status?
 
 ### Reports and exports

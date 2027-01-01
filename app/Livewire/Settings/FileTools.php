@@ -37,6 +37,7 @@ class FileTools extends Component
     }
     public function updatedPhoto()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_file_tools');
         $this->dispatch('removelocalError');
         $this->allowupload = false;
         $this->validate([
@@ -47,6 +48,7 @@ class FileTools extends Component
 
     public function save()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_file_tools');
         $this->validate([
             'photo' => 'image|max:1024',
         ]);

@@ -31,6 +31,8 @@ class CreateOrderAction
      */
     public static function execute(OrderData $dto, int $userId, ?string $orderDateOverride = null, ?string $requestedAt = null): Order
     {
+        self::validateSnapshot($dto);
+
         return DB::transaction(function () use ($dto, $userId, $orderDateOverride, $requestedAt) {
             $effectiveOrderDate = $orderDateOverride ?? $dto->order_date;
             $order_number = self::generateOrderID();
@@ -82,26 +84,14 @@ class CreateOrderAction
                 }
             }
 
-            // Overpayment guard: reject if total payments exceed order total
-            $totalPayments = collect($dto->payments)->sum('amount');
-            if ($totalPayments > $dto->total) {
-                throw new \InvalidArgumentException(
-                    "Total payments ({$totalPayments}) cannot exceed order total ({$dto->total})."
-                );
-            }
-
             foreach ($dto->payments as $payment) {
-                if ($payment->amount < 0) {
-                    throw new \InvalidArgumentException('Negative payment amounts are not allowed when creating an order.');
-                }
-
                 Payment::create([
                     'payment_date' => $effectiveOrderDate,
                     'customer_id' => $dto->customer_id,
                     'customer_name' => $dto->customer_name,
                     'order_id' => $order->id,
                     'payment_type' => $payment->payment_type,
-                    'received_amount' => $payment->amount,
+                    'received_amount' => self::money($payment->amount),
                     'payment_note' => $payment->notes ?? null,
                     'financial_year_id' => resolveFinancialYearId($effectiveOrderDate),
                     'created_by' => $userId,
@@ -114,6 +104,56 @@ class CreateOrderAction
             \App\Models\User::pluck('id')->each(fn($id) => \Illuminate\Support\Facades\Cache::forget("dashboard_order_counts_{$id}"));
             return $order;
         });
+    }
+
+    private static function validateSnapshot(OrderData $dto): void
+    {
+        $totalPayments = 0.0;
+        foreach ($dto->payments as $payment) {
+            if (! is_finite($payment->amount)) {
+                throw new \InvalidArgumentException('Creation payment amounts must be finite.');
+            }
+            if ($payment->amount < 0) {
+                throw new \InvalidArgumentException('Negative payment amounts are not allowed when creating an order.');
+            }
+            if ($payment->amount === 0.0) {
+                throw new \InvalidArgumentException('Creation payment amounts must be greater than zero.');
+            }
+            if (! in_array($payment->payment_type, [1, 2, 3, 4, 5], true)) {
+                throw new \InvalidArgumentException('The selected payment type is invalid.');
+            }
+
+            $totalPayments = self::money($totalPayments + self::money($payment->amount));
+        }
+
+        $orderTotal = self::money($dto->total);
+        if ($totalPayments > $orderTotal) {
+            throw new \InvalidArgumentException(
+                "Total payments ({$totalPayments}) cannot exceed order total ({$orderTotal})."
+            );
+        }
+
+        if (count($dto->details) === 0) {
+            throw new \InvalidArgumentException('An order must contain at least one service line.');
+        }
+
+        foreach ($dto->details as $detail) {
+            if ($detail->service_quantity <= 0) {
+                throw new \InvalidArgumentException('Order line quantities must be positive.');
+            }
+            if (! is_finite($detail->service_price) || $detail->service_price < 0) {
+                throw new \InvalidArgumentException('Order line prices must be finite and non-negative.');
+            }
+        }
+    }
+
+    private static function money(float $amount): float
+    {
+        if (! is_finite($amount)) {
+            throw new \InvalidArgumentException('Money values must be finite.');
+        }
+
+        return round($amount, 2, PHP_ROUND_HALF_UP);
     }
 
     /**

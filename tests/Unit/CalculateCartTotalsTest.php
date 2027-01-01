@@ -77,6 +77,54 @@ class CalculateCartTotalsTest extends TestCase
         $this->assertEquals(330.0, $result['total']);
     }
 
+    public function test_it_rounds_unit_prices_and_extended_lines_half_up(): void
+    {
+        $this->mockTaxSettings(0, 1);
+
+        $result = CalculateCartTotals::execute([
+            new CartItemData(1, 10.005, 3, 30.015, 'Wash'),
+        ]);
+
+        $this->assertSame(30.03, $result['sub_total']);
+        $this->assertSame(30.03, $result['total']);
+    }
+
+    public function test_it_rejects_a_negative_discount(): void
+    {
+        $this->mockTaxSettings(0, 1);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Discount must be a finite, non-negative amount.');
+
+        CalculateCartTotals::execute([
+            new CartItemData(1, 10, 1, 10, 'Wash'),
+        ], discount: -0.01);
+    }
+
+    public function test_it_caps_discount_at_the_pre_discount_payable_amount(): void
+    {
+        $this->mockTaxSettings(10, 1);
+
+        $result = CalculateCartTotals::execute([
+            new CartItemData(1, 100, 1, 100, 'Wash'),
+        ], discount: 500);
+
+        $this->assertSame(110.0, $result['discount']);
+        $this->assertSame(0.0, $result['total']);
+    }
+
+    public function test_it_rejects_a_non_positive_quantity(): void
+    {
+        $this->mockTaxSettings(0, 1);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Cart lines require a finite, non-negative price and positive quantity.');
+
+        CalculateCartTotals::execute([
+            new CartItemData(1, 10, 0, 0, 'Wash'),
+        ]);
+    }
+
     public function test_it_supports_legacy_array_data_fallback(): void
     {
         Cache::shouldReceive('rememberForever')
@@ -98,5 +146,15 @@ class CalculateCartTotalsTest extends TestCase
         $this->assertEquals(200.0, $result['sub_total']);
         $this->assertEquals(20.0, $result['tax_amount']);
         $this->assertEquals(220.0, $result['total']);
+    }
+
+    private function mockTaxSettings(float $percentage, int $mode): void
+    {
+        Cache::shouldReceive('rememberForever')
+            ->with('master_settings', \Closure::class)
+            ->andReturn([
+                'default_tax_percentage' => (string) $percentage,
+                'default_tax_mode' => (string) $mode,
+            ]);
     }
 }

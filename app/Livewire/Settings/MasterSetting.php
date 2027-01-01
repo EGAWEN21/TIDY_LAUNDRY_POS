@@ -94,6 +94,8 @@ class MasterSetting extends Component
     /* save the master settings data */
     public function save()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_master');
+        $admin = User::findOrFail(1);
         $this->validate([
             'default_currency' => 'required',
             'default_currency_alignment' => 'required',
@@ -109,8 +111,7 @@ class MasterSetting extends Component
             'default_country' => 'required',
             'store_email'   => 'required',
             'store_tax' => 'required',
-            'email' => 'required|email|unique:users',
-            'email' => ['required', 'email', Rule::unique('users')->ignore($this->user->id)],
+            'email' => ['required', 'email', Rule::unique('users')->ignore($admin->id)],
             'default_printer' => 'required',
             'country_code'  => 'required',
             'bypass_approval_limit' => 'nullable|numeric|min:0',
@@ -179,8 +180,11 @@ class MasterSetting extends Component
 
                 \Illuminate\Support\Facades\Storage::disk('public')->putFileAs('favicon', new \Illuminate\Http\File($tempPath), $filename);
                 
-                if (file_exists(public_path($this->old_favicon))) {
-                    @unlink(public_path($this->old_favicon));
+                if (isset($site['default_favicon'])) {
+                    $oldPath = str_replace('/storage/', '', $site['default_favicon']);
+                    if (\Illuminate\Support\Facades\Storage::disk('public')->exists($oldPath)) {
+                        \Illuminate\Support\Facades\Storage::disk('public')->delete($oldPath);
+                    }
                 }
 
                 $site['default_favicon'] = '/storage/favicon/' . $filename;
@@ -204,13 +208,11 @@ class MasterSetting extends Component
         foreach ($site as $key => $value) {
             MasterSettings::updateOrCreate(['master_title' => $key], ['master_value' => $value]);
         }
-        $user = User::findOrFail($this->user->id);
-        $user->email = $this->email;
+        $admin->email = $this->email;
         if ($this->password) {
-            $password = Hash::make($this->password);
-            $user->password = $password;
+            $admin->password = Hash::make($this->password);
         }
-        $user->save();
+        $admin->save();
         $this->dispatch(
             'alert',
             ['type' => 'success',  'message' => 'Master Settings Updated Successfully!']

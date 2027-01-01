@@ -72,8 +72,16 @@ const handleReAuth = async () => {
             password: password.value
         });
 
-        const token = response.data?.data?.token ?? response.data?.token;
+        const responseData = response.data?.data ?? response.data ?? {};
+        const token = responseData.token;
+        const authenticatedUserId = responseData.user?.id;
+        const expectedUserId = window.PosConfig?.user?.id;
         if (!token) throw new Error('The server did not return an authentication token.');
+        if (authenticatedUserId === undefined
+            || expectedUserId === undefined
+            || String(authenticatedUserId) !== String(expectedUserId)) {
+            throw new Error('The authenticated account no longer matches this POS session. Reload before continuing.');
+        }
 
         window.PosConfig.apiToken = token;
         axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
@@ -84,15 +92,17 @@ const handleReAuth = async () => {
         pos.needsReAuth = false;
 
         if (!pos.isOnline) {
-            errorMessage.value = 'You are offline. Reconnect before resuming synchronization.';
+            toast.warning('Authentication succeeded. Synchronization will resume when the connection returns.');
             return;
         }
 
         const syncResult = await pos.syncOfflineData();
         if (!syncResult.success) {
-            errorMessage.value = syncResult.reason === 'reauth_required'
-                ? 'The session is still expired. Please verify your password and try again.'
-                : 'Authentication succeeded, but synchronization did not complete. Your order remains safely queued.';
+            if (syncResult.reason === 'reauth_required') {
+                errorMessage.value = 'The session is still expired. Please verify your password and try again.';
+            } else {
+                toast.error('Authentication succeeded, but synchronization did not complete. Your order remains safely queued.');
+            }
             return;
         }
         toast.success('Authentication successful. Synchronization resumed.');

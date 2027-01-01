@@ -12,6 +12,7 @@ use Auth;
 use App\Models\Translation;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Pagination\Cursor;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 class OrdersList extends Component
@@ -22,6 +23,8 @@ class OrdersList extends Component
     public $customer_name;
     public $search_query;
     public $order;
+    #[Locked]
+    public $payment_order_id;
     public $amount_to_pay;
     public $note;
     public $balance;
@@ -163,8 +166,12 @@ class OrdersList extends Component
             return;
         }
 
-        foreach ($this->selectedOrders as $orderId) {
-            $this->changeOrderStatus($orderId, $status, true);
+        $orderIds = array_values(array_unique(array_map('intval', $this->selectedOrders)));
+        $orders = $this->getVisibleOrderQuery()->whereIn('id', $orderIds)->get();
+        abort_if($orders->count() !== count($orderIds), 404);
+
+        foreach ($orders as $order) {
+            $this->changeOrderStatus($order->id, $status, true);
         }
 
         $this->selectedOrders = [];
@@ -182,18 +189,19 @@ class OrdersList extends Component
             return;
         }
 
-        \Illuminate\Support\Facades\DB::transaction(function () {
-            foreach ($this->selectedOrders as $orderId) {
-                $order = Order::find($orderId);
-                if ($order) {
-                    $order->deleted_by = Auth::id();
-                    $order->save();
+        $orderIds = array_values(array_unique(array_map('intval', $this->selectedOrders)));
+        $orders = $this->getVisibleOrderQuery()->whereIn('id', $orderIds)->get();
+        abort_if($orders->count() !== count($orderIds), 404);
 
-                    OrderDetail::where('order_id', $order->id)->delete();
-                    OrderAddonDetail::where('order_id', $order->id)->delete();
-                    Payment::where('order_id', $order->id)->delete();
-                    $order->delete();
-                }
+        \Illuminate\Support\Facades\DB::transaction(function () use ($orders) {
+            foreach ($orders as $order) {
+                $order->deleted_by = Auth::id();
+                $order->save();
+
+                OrderDetail::where('order_id', $order->id)->delete();
+                OrderAddonDetail::where('order_id', $order->id)->delete();
+                Payment::where('order_id', $order->id)->delete();
+                $order->delete();
             }
         });
 
@@ -215,7 +223,10 @@ class OrdersList extends Component
             return;
         }
 
-        $orders = Order::whereIn('id', $this->selectedOrders)->get();
+        $orderIds = array_values(array_unique(array_map('intval', $this->selectedOrders)));
+        $orders = $this->getVisibleOrderQuery()->whereIn('id', $orderIds)->get();
+        abort_if($orders->count() !== count($orderIds), 404);
+
         $customerId = $orders->first()->customer_id;
 
         foreach ($orders as $order) {
@@ -238,22 +249,33 @@ class OrdersList extends Component
         }
     }
     /* process while update the content */
+    private function getVisibleOrderQuery()
+    {
+        $query = Order::query();
+
+        if (Auth::user()->user_type != 1 && Auth::user()->viewable_staff_orders !== 'all') {
+            $viewableIds = [Auth::id()];
+            if (!empty(Auth::user()->viewable_staff_orders)) {
+                $viewableIds = array_merge($viewableIds, explode(',', Auth::user()->viewable_staff_orders));
+            }
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query;
+    }
+
+    private function getViewableOrder(int $orderId): Order
+    {
+        return $this->getVisibleOrderQuery()->findOrFail($orderId);
+    }
+
     private function getBaseOrderQuery()
     {
-        if (Auth::user()->user_type == 1 || Auth::user()->viewable_staff_orders === 'all') {
-            $query = \App\Models\Order::withSum('payments', 'received_amount');
-        } else {
-            $viewable_ids = [Auth::user()->id];
-            if (!empty(Auth::user()->viewable_staff_orders)) {
-                $extra_ids = explode(',', Auth::user()->viewable_staff_orders);
-                $viewable_ids = array_merge($viewable_ids, $extra_ids);
-            }
-            $query = \App\Models\Order::withSum('payments', 'received_amount')->whereIn('created_by', $viewable_ids);
-        }
+        $query = $this->getVisibleOrderQuery()->withSum('payments', 'received_amount');
 
         // Apply staff filter if set (only for users with accept_reject_order permission)
         if ($this->staff_filter && Auth::user()->hasPermission('accept_reject_order')) {
-            $query = $query->where('created_by', $this->staff_filter);
+            $query->where('created_by', $this->staff_filter);
         }
 
         return $query;
@@ -429,7 +451,10 @@ class OrdersList extends Component
     /* get paid informatiion */
     public function payment($id)
     {
-        $this->order = Order::where('id', $id)->first();
+        abort_unless(\Illuminate\Support\Facades\Gate::allows('payment_create'), 403);
+
+        $this->order = $this->getViewableOrder((int) $id);
+        $this->payment_order_id = $this->order->id;
         $this->customer = Customer::where('id', $this->order->customer_id)->first();
         $this->customer_name = $this->customer->name ?? null;
         $this->paid_amount = Payment::where('order_id', $this->order->id)->sum('received_amount');
@@ -440,6 +465,7 @@ class OrdersList extends Component
     {
         $this->balance = '';
         $this->order = '';
+        $this->payment_order_id = null;
         $this->customer = '';
         $this->note = '';
         $this->payment_mode = "";
@@ -447,6 +473,9 @@ class OrdersList extends Component
     /* add paymentinformation */
     public function addPayment()
     {
+        abort_unless(\Illuminate\Support\Facades\Gate::allows('payment_create'), 403);
+        $order = $this->getViewableOrder((int) $this->payment_order_id);
+
         $this->validate([
             'payment_mode' => 'required',
             'balance' => 'required|numeric'
@@ -454,7 +483,7 @@ class OrdersList extends Component
 
         try {
             \App\Actions\Payments\ProcessPaymentAction::execute(
-                $this->order,
+                $order,
                 (float) $this->balance,
                 $this->payment_mode,
                 $this->note
@@ -532,8 +561,9 @@ class OrdersList extends Component
 
     public function sendReceiptEmail($orderId)
     {
+        $order = $this->getVisibleOrderQuery()->with('details.service')->findOrFail((int) $orderId);
+
         try {
-            $order = Order::with('details.service')->find($orderId);
             $customer = Customer::find($order->customer_id);
 
             if (!$customer || empty($customer->email)) {
@@ -551,8 +581,9 @@ class OrdersList extends Component
 
     public function sendReceiptSMS($orderId)
     {
+        $order = $this->getViewableOrder((int) $orderId);
+
         try {
-            $order = Order::find($orderId);
             if (!$order->customer_id) {
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Customer phone number is not provided.']);
                 return;
@@ -567,7 +598,7 @@ class OrdersList extends Component
 
     public function getWhatsAppReceiptUrl($orderId)
     {
-        $order = Order::with('details.service')->find($orderId);
+        $order = $this->getVisibleOrderQuery()->with('details.service')->findOrFail((int) $orderId);
         $phone = $order->phone_number;
         if (!$phone && $order->customer_id) {
             $customer = Customer::find($order->customer_id);
@@ -612,7 +643,8 @@ class OrdersList extends Component
             abort(404);
         }
 
-        $result = \App\Actions\Orders\ChangeOrderStatusAction::execute($orderId, $status, $isBulk);
+        $order = $this->getViewableOrder((int) $orderId);
+        $result = \App\Actions\Orders\ChangeOrderStatusAction::execute($order->id, $status, $isBulk);
 
         if (!$result['success']) {
             $this->dispatch('alert', ['type' => 'error', 'message' => $result['message']]);
@@ -638,7 +670,7 @@ class OrdersList extends Component
             abort(404);
         }
 
-        $order = Order::whereId($order)->first();
+        $order = $this->getViewableOrder((int) $order);
         if ($order) {
             \Illuminate\Support\Facades\DB::transaction(function () use ($order) {
                 $order->deleted_by = Auth::id();

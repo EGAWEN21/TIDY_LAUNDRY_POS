@@ -28,6 +28,7 @@ class ThemeSettings extends Component
     /* save the master settings data */
     public function save()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_theme');
         $settings = new MasterSettings();
         $site = $settings->siteData();
         $site['admin_panel_theme'] = $this->selected_theme;

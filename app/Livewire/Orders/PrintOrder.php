@@ -11,6 +11,9 @@ use App\Models\OrderAddonDetail;
 use App\Models\OrderDetail;
 use App\Models\Payment;
 use App\Models\Translation;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 
 class PrintOrder extends Component
 {
@@ -39,16 +42,20 @@ class PrintOrder extends Component
     }
 
     /* process before render */
-    public function mount($id)
+    public function mount($uuid)
     {
-        if (!request()->hasValidSignature() && !\Illuminate\Support\Facades\Gate::allows('order_print')) {
+        $hasValidSignature = request()->hasValidSignature();
+        if (!$hasValidSignature && !Gate::allows('order_print')) {
             abort(404);
         }
-        $this->order = Order::where('id', $id)->orWhere('uuid', $id)->first();
-        /* if order is empty */
-        if (!$this->order) {
-            abort(404);
+
+        $query = Order::query();
+        if (!$hasValidSignature) {
+            $query = $this->visibleOrderQuery($query);
         }
+        $this->order = $query->where(function (Builder $query) use ($uuid): void {
+            $query->where('id', $uuid)->orWhere('uuid', $uuid);
+        })->firstOrFail();
         $this->customer = Customer::where('id', $this->order->customer_id)->first();
         $this->orderaddons = OrderAddonDetail::where('order_id', $this->order->id)->get();
         $this->orderdetails = OrderDetail::where('order_id', $this->order->id)->get();
@@ -94,5 +101,19 @@ class PrintOrder extends Component
             /* if session has no selected language */
             $this->lang = Translation::where('default', 1)->first();
         }
+    }
+
+    private function visibleOrderQuery(Builder $query): Builder
+    {
+        $user = Auth::user();
+        if ($user->user_type != 1 && $user->viewable_staff_orders !== 'all') {
+            $viewableIds = [$user->id];
+            if (!empty($user->viewable_staff_orders)) {
+                $viewableIds = array_merge($viewableIds, explode(',', $user->viewable_staff_orders));
+            }
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query;
     }
 }

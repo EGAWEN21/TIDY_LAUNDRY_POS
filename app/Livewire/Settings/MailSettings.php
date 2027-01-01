@@ -81,6 +81,7 @@ class MailSettings extends Component
     //Save Settings to ENV
     public function save()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_mail');
         $this->validate([
             'mail_host'  => 'required',
             'mail_port' => 'required',

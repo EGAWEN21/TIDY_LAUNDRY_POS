@@ -35,6 +35,48 @@ class SyncCustomersApiTest extends TestCase
         ]);
     }
 
+    public function test_customer_uuid_is_required_as_the_sync_correlation_key(): void
+    {
+        $user = $this->createPosUser(['customer_create']);
+
+        $this->withToken($this->tokenFor($user))
+            ->postJson('/api/pos/sync-customers', [
+                'customers' => [[
+                    'name' => 'Missing UUID Customer',
+                    'phone' => '0801000002',
+                ]],
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('customers.0.uuid');
+
+        $this->assertDatabaseMissing('customers', ['phone' => '0801000002']);
+    }
+
+    public function test_server_owned_fields_are_ignored_when_creating_a_customer(): void
+    {
+        $user = $this->createPosUser(['customer_create']);
+        $otherUser = $this->createPosUser([]);
+        $uuid = (string) Str::uuid();
+        $payload = $this->payload($uuid);
+        $payload['id'] = 999999;
+        $payload['created_by'] = $otherUser->id;
+        $payload['is_active'] = 0;
+        $payload['deleted_at'] = now()->toISOString();
+
+        $this->withToken($this->tokenFor($user))
+            ->postJson('/api/pos/sync-customers', ['customers' => [$payload]])
+            ->assertOk()
+            ->assertJsonPath("data.canonical_customer_uuids.{$uuid}", $uuid)
+            ->assertJsonMissingPath("data.failed.{$uuid}");
+
+        $customer = Customer::where('uuid', $uuid)->firstOrFail();
+
+        $this->assertNotSame(999999, $customer->id);
+        $this->assertSame($user->id, $customer->created_by);
+        $this->assertSame(1, $customer->is_active);
+        $this->assertNull($customer->deleted_at);
+    }
+
     public function test_unchanged_phone_replay_preserves_canonical_uuid_without_edit_permission(): void
     {
         $user = $this->createPosUser([]);

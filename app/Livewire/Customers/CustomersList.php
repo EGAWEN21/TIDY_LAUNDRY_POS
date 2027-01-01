@@ -3,6 +3,7 @@
 namespace App\Livewire\Customers;
 
 use Livewire\Attributes\Title;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use App\Models\Customer;
 use App\Models\Translation;
@@ -10,7 +11,6 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Pagination\Cursor;
 use Auth;
 use App\Exports\CustomersExport;
-use App\Models\Order;
 use Excel;
 use App\DTOs\CustomerData;
 use App\Actions\Customers\CreateCustomerAction;
@@ -29,6 +29,8 @@ class CustomersList extends Component
     public $search;
     public $lang;
     public $customer;
+    #[Locked]
+    public $customer_id;
     public $editMode = false;
     public $nextCursor;
     protected $currentCursor;
@@ -43,7 +45,9 @@ class CustomersList extends Component
             abort(404);
         }
         $this->customers = new EloquentCollection();
-        $this->staffs = \App\Models\User::latest()->get();
+        $this->staffs = Auth::user()->user_type == 1
+            ? \App\Models\User::latest()->get()
+            : collect();
         $this->loadCustomers();
 
         if (session()->has('selected_language')) { /* if session has selected laugage*/
@@ -61,6 +65,7 @@ class CustomersList extends Component
     public function resetInputFields()
     {
         $this->customer = '';
+        $this->customer_id = null;
         $this->phone = '';
         $this->email = '';
         $this->tax_number = '';
@@ -73,6 +78,10 @@ class CustomersList extends Component
     /* store customer data */
     public function store()
     {
+        if (!Auth::user()->hasPermission('customer_create')) {
+            abort(403);
+        }
+
         /* if edit mode is false */
 
         /* rule settings */
@@ -116,16 +125,14 @@ class CustomersList extends Component
     /* view customer details to update */
     public function edit($id)
     {
+        if (!Auth::user()->hasPermission('customer_edit')) {
+            abort(403);
+        }
+
         $this->resetErrorBag();
         $this->editMode = true;
-        $this->customer = Customer::where('id', $id)->first();
-        if (!$this->customer) {
-            return;
-        }
-        $viewable_ids = \Illuminate\Support\Facades\Auth::user()->getViewableCustomerUserIds();
-        if ($viewable_ids !== 'all' && !in_array($this->customer->created_by, $viewable_ids)) {
-            abort(403, 'Unauthorized access to edit this customer.');
-        }
+        $this->customer = $this->visibleCustomer((int) $id);
+        $this->customer_id = $this->customer->id;
 
         $this->phone = $this->customer->phone;
         $this->email = $this->customer->email;
@@ -138,6 +145,11 @@ class CustomersList extends Component
     /* update customer details */
     public function update()
     {
+        if (!Auth::user()->hasPermission('customer_edit')) {
+            abort(403);
+        }
+
+        $this->customer = $this->visibleCustomer((int) $this->customer_id);
 
         /* rule validation */
         $this->validate([
@@ -223,15 +235,11 @@ class CustomersList extends Component
     /* delete the service */
     public function delete($id)
     {
-        $customer = Customer::find($id);
-        if (!$customer) {
-            return;
+        if (!Auth::user()->hasPermission('customer_delete')) {
+            abort(403);
         }
 
-        $viewable_ids = \Illuminate\Support\Facades\Auth::user()->getViewableCustomerUserIds();
-        if ($viewable_ids !== 'all' && !in_array($customer->created_by, $viewable_ids)) {
-            abort(403, 'Unauthorized access to delete this customer.');
-        }
+        $customer = $this->visibleCustomer((int) $id);
 
         try {
             $customer->delete();
@@ -240,5 +248,17 @@ class CustomersList extends Component
         } catch (\Exception $e) {
             $this->dispatchBrowserEvent('alert', ['type' => 'error', 'message' => 'Cannot remove customer.']);
         }
+    }
+
+    private function visibleCustomer(int $id): Customer
+    {
+        $query = Customer::query()->whereKey($id);
+        $viewableIds = Auth::user()->getViewableCustomerUserIds();
+
+        if ($viewableIds !== 'all') {
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query->firstOrFail();
     }
 }

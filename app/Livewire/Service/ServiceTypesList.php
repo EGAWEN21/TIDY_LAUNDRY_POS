@@ -8,6 +8,9 @@ use Illuminate\Pagination\Cursor;
 use App\Models\ServiceDetail;
 use App\Models\ServiceType as ModelsServiceType;
 use App\Models\Translation;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class ServiceTypesList extends Component
@@ -16,6 +19,8 @@ class ServiceTypesList extends Component
     public $name;
     public $is_active = 1;
     public $service_type;
+    #[Locked]
+    public $service_type_id;
     public $inputs;
     public $search_query;
     public $lang;
@@ -48,6 +53,7 @@ class ServiceTypesList extends Component
     /* create the service type */
     public function create()
     {
+        Gate::authorize('service_type_create');
         $this->validate([
             'name'  => 'required'
         ]);
@@ -68,8 +74,10 @@ class ServiceTypesList extends Component
     /* set content to edit */
     public function edit($id)
     {
+        Gate::authorize('service_type_edit');
         $this->resetErrorBag();
-        $this->service_type = ModelsServiceType::where('id', $id)->first();
+        $this->service_type = ModelsServiceType::findOrFail($id);
+        $this->service_type_id = $this->service_type->id;
         $this->is_active = $this->service_type->is_active;
         $this->name = $this->service_type->service_type_name;
         $this->service_types = ModelsServiceType::orderBy('position', 'asc')->orderBy('id', 'asc')->get();
@@ -77,14 +85,14 @@ class ServiceTypesList extends Component
     /* update the servicetype */
     public function update()
     {   /* if service type is exist */
+        Gate::authorize('service_type_edit');
         $this->validate([
             'name'  => 'required'
         ]);
-        if ($this->service_type) {
-            $this->service_type->service_type_name = $this->name;
-            $this->service_type->is_active = $this->is_active;
-            $this->service_type->save();
-        }
+        $serviceType = ModelsServiceType::findOrFail($this->service_type_id);
+        $serviceType->service_type_name = $this->name;
+        $serviceType->is_active = $this->is_active;
+        $serviceType->save();
         $this->name = null;
         $this->is_active = 1;
         $this->service_types = ModelsServiceType::orderBy('position', 'asc')->orderBy('id', 'asc')->get();
@@ -98,8 +106,9 @@ class ServiceTypesList extends Component
     /* service type delete */
     public function delete($id)
     {
-        $this->service_type = ModelsServiceType::where('id', $id)->first();
-        $getcount = ServiceDetail::where('service_type_id', $this->service_type->id)->count();
+        Gate::authorize('service_type_delete');
+        $serviceType = ModelsServiceType::findOrFail($id);
+        $getcount = ServiceDetail::where('service_type_id', $serviceType->id)->count();
         /* if no.of.services > 0 */
         if ($getcount > 0) {
             $this->dispatch(
@@ -109,8 +118,8 @@ class ServiceTypesList extends Component
             return 0;
         }
         /* if service type is exists */
-        if ($this->service_type) {
-            $this->service_type->delete();
+        if ($serviceType) {
+            $serviceType->delete();
             $this->dispatch(
                 'alert',
                 ['type' => 'success',  'message' => 'Service Type has been deleted!']
@@ -129,10 +138,17 @@ class ServiceTypesList extends Component
 
     public function updateOrder($orderedIds)
     {
+        Gate::authorize('service_type_edit');
         if (is_array($orderedIds)) {
-            foreach ($orderedIds as $index => $id) {
-                ModelsServiceType::where('id', $id)->update(['position' => $index]);
-            }
+            $ids = array_values(array_unique(array_map('intval', $orderedIds)));
+            $serviceTypes = ModelsServiceType::whereIn('id', $ids)->get()->keyBy('id');
+            abort_unless($serviceTypes->count() === count($ids), 404);
+
+            DB::transaction(function () use ($ids, $serviceTypes): void {
+                foreach ($ids as $index => $id) {
+                    $serviceTypes->get($id)->update(['position' => $index]);
+                }
+            });
             $this->dispatch(
                 'alert',
                 ['type' => 'success',  'message' => 'Service Types order updated!']
@@ -198,6 +214,7 @@ class ServiceTypesList extends Component
     {
         $this->name = '';
         $this->is_active = 1;
+        $this->service_type_id = null;
         $this->resetErrorBag();
     }
 }

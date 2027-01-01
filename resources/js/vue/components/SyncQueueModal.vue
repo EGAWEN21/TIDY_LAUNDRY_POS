@@ -1,5 +1,5 @@
 <template>
-    <div class="modal fade" id="syncQueueModal" tabindex="-1" role="dialog" aria-hidden="true" @show.bs.modal="fetchQueue">
+    <div ref="modalElement" class="modal fade" id="syncQueueModal" tabindex="-1" role="dialog" aria-hidden="true">
         <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
             <div class="modal-content radius-16 bg-base">
                 <div class="modal-header py-16 px-24 border border-top-0 border-start-0 border-end-0">
@@ -27,13 +27,20 @@
                         </div>
                     </div>
                     
-                    <div v-else-if="queueItems.length === 0" class="text-center py-5 empty-state">
+                    <div v-else-if="queueItems.length === 0 && legacyItems.length === 0" class="text-center py-5 empty-state">
                         <iconify-icon icon="mdi:cloud-check" class="display-1 text-success opacity-50 mb-3"></iconify-icon>
                         <h5 class="fw-semibold">All Caught Up!</h5>
                         <p class="text-secondary-light text-sm">There are no pending items in the offline queue.</p>
                     </div>
 
                     <div v-else class="table-responsive">
+                        <div v-if="legacyItems.length > 0" class="alert alert-info mb-3" role="status">
+                            <div class="fw-semibold">Legacy offline work found on this device</div>
+                            <div class="text-sm">
+                                These items were saved by an older TidyPOS version that did not record the cashier.
+                                Review each item and recover only work that belongs to your account.
+                            </div>
+                        </div>
                         <div v-if="attentionCount > 0" class="alert alert-warning mb-3" role="status">
                             {{ attentionCount }} item(s) need attention and were not retried automatically.
                         </div>
@@ -48,7 +55,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="item in queueItems" :key="item.id" class="align-middle">
+                                <tr v-for="item in displayedItems" :key="item.id" class="align-middle">
                                     <td>
                                         <span :class="['badge radius-8 px-12 py-4', item.type === 'order' ? 'bg-primary-50 text-primary-600' : 'bg-info-50 text-info-600']">
                                             {{ item.type.toUpperCase() }}
@@ -58,10 +65,12 @@
                                         <div class="fw-medium text-dark">{{ getDetails(item) }}</div>
                                         <div class="text-xs text-secondary-light">Retries: {{ item.retry_count || 0 }}</div>
                                         <div v-if="item.failure_category" class="text-xs text-secondary-light">Category: {{ formatCategory(item.failure_category) }}</div>
-                                        <div v-if="item.claimed_from_legacy" class="text-xs text-info-600">Claimed from legacy queue</div>
+                                        <div v-if="item.claimed_from_legacy" class="text-xs text-info-600">Recovered from an older TidyPOS queue</div>
+                                        <div v-if="isLegacyQueueItem(item)" class="text-xs text-info-600">Owner was not recorded by the older app version</div>
                                     </td>
                                     <td>
-                                        <span v-if="item.status === 'pending'" class="badge bg-warning-50 text-warning-600 radius-8 px-12 py-4">Pending</span>
+                                        <span v-if="isLegacyQueueItem(item)" class="badge bg-info-50 text-info-600 radius-8 px-12 py-4">Recovery needed</span>
+                                        <span v-else-if="item.status === 'pending'" class="badge bg-warning-50 text-warning-600 radius-8 px-12 py-4">Pending</span>
                                         <span v-else-if="item.status === 'permanent_failure'" class="badge bg-danger-50 text-danger-600 radius-8 px-12 py-4">Needs attention</span>
                                         <span v-else-if="item.status === 'retryable_failure'" class="badge bg-warning-50 text-warning-600 radius-8 px-12 py-4">Retry scheduled</span>
                                         <span v-else-if="item.status === 'pending_approval'" class="badge bg-info-50 text-info-600 radius-8 px-12 py-4">Awaiting approval</span>
@@ -78,13 +87,16 @@
                                     </td>
                                     <td class="text-end">
                                         <div class="d-flex justify-content-end gap-2">
-                                            <button v-if="item.type === 'order' && item.status === 'permanent_failure'" @click="editAndFix(item)" class="btn btn-sm btn-outline-primary radius-8 d-inline-flex align-items-center justify-content-center p-2 tw-gap-1" title="Edit & Fix Order">
+                                            <button v-if="isLegacyQueueItem(item)" @click="recoverLegacyItem(item)" class="btn btn-sm btn-outline-info radius-8 d-inline-flex align-items-center justify-content-center p-2 tw-gap-1" title="Recover this legacy item">
+                                                <iconify-icon icon="mdi:account-check-outline"></iconify-icon> Recover
+                                            </button>
+                                            <button v-if="!isLegacyQueueItem(item) && item.type === 'order' && item.status === 'permanent_failure'" @click="editAndFix(item)" class="btn btn-sm btn-outline-primary radius-8 d-inline-flex align-items-center justify-content-center p-2 tw-gap-1" title="Edit & Fix Order">
                                                 <iconify-icon icon="mdi:pencil-outline"></iconify-icon> Fix
                                             </button>
                                             <button v-if="item.status === 'retryable_failure'" @click="retryItem(item)" class="btn btn-sm btn-outline-warning radius-8 d-inline-flex align-items-center justify-content-center p-2" title="Retry Sync">
                                                 <iconify-icon icon="mdi:refresh"></iconify-icon>
                                             </button>
-                                            <button @click="deleteItem(item.id)" class="btn btn-sm btn-outline-danger radius-8 d-inline-flex align-items-center justify-content-center p-2" title="Delete Offline Data">
+                                            <button v-if="!isLegacyQueueItem(item)" @click="deleteItem(item.id)" class="btn btn-sm btn-outline-danger radius-8 d-inline-flex align-items-center justify-content-center p-2" title="Delete Offline Data">
                                                 <iconify-icon icon="mdi:trash-can-outline"></iconify-icon>
                                             </button>
                                         </div>
@@ -100,16 +112,19 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted, onUnmounted } from 'vue';
 import { usePosStore } from '../../stores/posStore';
-import { db, getCurrentPosUserId, isOwnedByCurrentPosUser } from '../../db';
+import { adoptLegacyQueueItem, db, getCurrentPosUserId, isLegacyQueueItem, isOwnedByCurrentPosUser } from '../../db';
 import { toast } from 'vue3-toastify';
 import axios from 'axios';
 
 const pos = usePosStore();
+const modalElement = ref(null);
 const queueItems = ref([]);
+const legacyItems = ref([]);
 const isLoading = ref(true);
 const attentionCount = ref(0);
+const displayedItems = computed(() => [...legacyItems.value, ...queueItems.value]);
 
 const fetchQueue = async () => {
     isLoading.value = true;
@@ -145,14 +160,37 @@ const fetchQueue = async () => {
             }
         }
         
-        queueItems.value = (await db.syncQueue.orderBy('timestamp').reverse().toArray())
-            .filter(isOwnedByCurrentPosUser);
+        const allItems = await db.syncQueue.orderBy('timestamp').reverse().toArray();
+        queueItems.value = allItems.filter(isOwnedByCurrentPosUser);
+        legacyItems.value = allItems.filter(isLegacyQueueItem);
         attentionCount.value = queueItems.value.filter(item => item.status === 'permanent_failure').length;
     } catch (e) {
         console.error(e);
         toast.error("Failed to load sync queue.");
     } finally {
         isLoading.value = false;
+    }
+};
+
+const recoverLegacyItem = async (item) => {
+    const userName = window.PosConfig?.user?.name || 'the signed-in cashier';
+    const confirmed = confirm(
+        `Recover this ${item.type} as work belonging to ${userName}? `
+        + 'After recovery it will enter this account\'s normal synchronization queue.'
+    );
+    if (!confirmed) return;
+
+    try {
+        const adopted = await adoptLegacyQueueItem(item.id);
+        if (!adopted) {
+            toast.warning('This legacy item was already recovered or is no longer available.');
+        } else {
+            toast.success('Legacy offline work recovered. Review it, then synchronize when ready.');
+        }
+        await fetchQueue();
+    } catch (error) {
+        console.error('Could not recover legacy queue item:', error);
+        toast.error('Legacy offline work could not be recovered. It remains stored on this device.');
     }
 };
 
@@ -270,7 +308,12 @@ const editAndFix = async (item) => {
 };
 
 onMounted(() => {
+    modalElement.value?.addEventListener('show.bs.modal', fetchQueue);
     fetchQueue();
+});
+
+onUnmounted(() => {
+    modalElement.value?.removeEventListener('show.bs.modal', fetchQueue);
 });
 </script>
 

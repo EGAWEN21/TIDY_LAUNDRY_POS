@@ -5,8 +5,11 @@ namespace App\Livewire\Expense;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use App\Models\ExpenseCategory;
 use App\Models\Translation;
+use Illuminate\Database\Eloquent\Builder;
+use Livewire\Attributes\Locked;
 
 class ExpenseCategoryList extends Component
 {
@@ -17,7 +20,11 @@ class ExpenseCategoryList extends Component
     public $search;
     public $lang;
     public $category;
+    #[Locked]
+    public $category_id;
     public $editMode = false;
+    
+    
     /* validation rules */
     protected $rules = [
         'expense_category_name' => 'required',
@@ -56,6 +63,7 @@ class ExpenseCategoryList extends Component
     /* store expense category details */
     public function store()
     {
+        Gate::authorize('expense_category_create');
         /* if editmode is false */
         if ($this->editMode == false) {
             $this->validate();
@@ -109,20 +117,24 @@ class ExpenseCategoryList extends Component
     /* set the content to edit */
     public function edit($id)
     {
+        Gate::authorize('expense_category_edit');
         $this->resetErrorBag();
         $this->editMode = true;
-        $this->category = ExpenseCategory::where('id', $id)->first();
+        $this->category = $this->visibleCategories()->findOrFail($id);
+        $this->category_id = $this->category->id;
         $this->expense_category_name = $this->category->expense_category_name;
         $this->expense_category_type = $this->category->expense_category_type;
     }
     /* update expense category*/
     public function update()
     {
+        Gate::authorize('expense_category_edit');
         $this->validate();
         if ($this->editMode == true) {
-            $this->category->expense_category_name = $this->expense_category_name;
-            $this->category->expense_category_type = $this->expense_category_type;
-            $this->category->save();
+            $category = $this->visibleCategories()->findOrFail($this->category_id);
+            $category->expense_category_name = $this->expense_category_name;
+            $category->expense_category_type = $this->expense_category_type;
+            $category->save();
             if (Auth::user()->user_type == 1) {
                 $this->categories = ExpenseCategory::latest()->get();
             } else {
@@ -140,9 +152,11 @@ class ExpenseCategoryList extends Component
     /* expense category delete */
     public function delete($id)
     {
-        if (\App\Models\Expense::where('expense_category_id', $id)->doesntExist()) {
+        Gate::authorize('expense_category_delete');
+        $category = $this->visibleCategories()->findOrFail($id);
+        if (\App\Models\Expense::where('expense_category_id', $category->id)->doesntExist()) {
             /* if expense category has any children */
-            $this->category = ExpenseCategory::where('id', $id)->delete();
+            $category->delete();
             $this->dispatch(
                 'alert',
                 ['type' => 'success',  'message' => 'Expense Category deleted Successfully!']
@@ -159,5 +173,16 @@ class ExpenseCategoryList extends Component
         } else {
             $this->categories = ExpenseCategory::latest()->where('created_by', Auth::user()->id)->get();
         }
+    }
+
+    private function visibleCategories(): Builder
+    {
+        $query = ExpenseCategory::query();
+
+        if (Auth::user()->user_type != 1) {
+            $query->where('created_by', Auth::id());
+        }
+
+        return $query;
     }
 }

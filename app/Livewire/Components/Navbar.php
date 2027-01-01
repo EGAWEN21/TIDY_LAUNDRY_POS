@@ -4,7 +4,6 @@ namespace App\Livewire\Components;
 
 use App\Models\Translation;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Session;
 use Livewire\Component;
 
 class Navbar extends Component
@@ -40,8 +39,16 @@ class Navbar extends Component
     //Perform Logout
     public function logout()
     {
+        $user = Auth::user();
+        if ($user) {
+            $user->tokens()->where('name', 'pos-pwa')->delete();
+            $user->update(['current_session_id' => null]);
+        }
+
         Auth::logout();
-        Session::flush();
+        request()->session()->invalidate();
+        request()->session()->regenerateToken();
+
         return redirect('/');
     }
 }

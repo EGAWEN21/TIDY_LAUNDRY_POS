@@ -4,7 +4,6 @@ namespace App\Livewire\Components;
 
 use Livewire\Component;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Session;
 use App\Models\Translation;
 
 class Sidebar extends Component
@@ -18,8 +17,16 @@ class Sidebar extends Component
     //Perform Logout
     public function logout()
     {
+        $user = Auth::user();
+        if ($user) {
+            $user->tokens()->where('name', 'pos-pwa')->delete();
+            $user->update(['current_session_id' => null]);
+        }
+
         Auth::logout();
-        Session::flush();
+        request()->session()->invalidate();
+        request()->session()->regenerateToken();
+
         return redirect('/');
     }
     /* process before render */

@@ -12,6 +12,7 @@ use App\Models\ServiceType;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class PosScreen extends Component
@@ -63,6 +64,9 @@ class PosScreen extends Component
     public $taxamount;
     public $taxable;
     public $order;
+    #[Locked]
+    public $edit_order_id;
+    #[Locked]
     public $request_id;
     public $payments = [];
     public $payment_amount;
@@ -72,6 +76,35 @@ class PosScreen extends Component
     public function render()
     {
         return view('livewire.orders.pos-screen');
+    }
+
+    private function getEditableRequest(int $requestId): \App\Models\OrderRequest
+    {
+        $request = \App\Models\OrderRequest::findOrFail($requestId);
+
+        abort_unless(
+            $request->created_by === Auth::id()
+                || Auth::user()->hasPermission('edit_pending_requests')
+                || Auth::user()->hasPermission('accept_reject_order'),
+            403
+        );
+
+        return $request;
+    }
+
+    private function getViewableOrder(int $orderId): Order
+    {
+        $query = Order::query();
+
+        if (Auth::user()->user_type != 1 && Auth::user()->viewable_staff_orders !== 'all') {
+            $viewableIds = [Auth::id()];
+            if (!empty(Auth::user()->viewable_staff_orders)) {
+                $viewableIds = array_merge($viewableIds, explode(',', Auth::user()->viewable_staff_orders));
+            }
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query->findOrFail($orderId);
     }
 
     public function mount($id = null)
@@ -95,12 +128,9 @@ class PosScreen extends Component
         // True ID is securely generated inside CreateOrderAction lockForUpdate.
         $this->order_id = '[New Order]';
 
-        if (request()->routeIs('orders.requests.edit') && $id) {
-            $this->request_id = $id;
-            $req = \App\Models\OrderRequest::findOrFail($id);
-            if (!Auth::user()->hasPermission('accept_reject_order') && !Auth::user()->hasPermission('edit_pending_requests') && $req->created_by != Auth::id()) {
-                abort(403);
-            }
+        if ($isRequestEdit && $id) {
+            $this->request_id = (int) $id;
+            $req = $this->getEditableRequest($this->request_id);
             $this->request_status = $req->status;
             $this->rejection_reason = $req->rejection_reason ?? $req->rejection_note;
             $payload = $req->payload;
@@ -164,7 +194,8 @@ class PosScreen extends Component
                 }
             }
         } elseif ($id) {
-            $this->order = Order::whereId($id)->firstOrFail();
+            $this->order = $this->getViewableOrder((int) $id);
+            $this->edit_order_id = $this->order->id;
             $payments = Payment::where('order_id', $this->order->id)->get();
             foreach ($payments as $payment) {
                 array_push($this->payments, [
@@ -327,9 +358,14 @@ class PosScreen extends Component
     /* save the order */
     public function save($type = null)
     {
-        if ($this->order && !Auth::user()->hasPermission('order_edit')) {
-            abort(403);
+        if ($this->edit_order_id) {
+            abort_unless(Auth::user()->hasPermission('order_edit'), 403);
+            $this->order = $this->getViewableOrder((int) $this->edit_order_id);
         }
+
+        $editableRequest = $this->request_id
+            ? $this->getEditableRequest((int) $this->request_id)
+            : null;
 
         $amount = 0;
         if ($type === 'cash') {
@@ -500,8 +536,8 @@ class PosScreen extends Component
 
                     $this->order_id = $order->order_number;
 
-                    if ($this->request_id) {
-                        \App\Models\OrderRequest::whereId($this->request_id)->delete();
+                    if ($editableRequest) {
+                        $editableRequest->delete();
                     }
 
                     // SMS is now handled completely asynchronously by SendOrderNotifications Event Listener.
@@ -519,8 +555,8 @@ class PosScreen extends Component
                     $this->dispatch('alert', ['type' => 'error',  'message' => 'Failed to create order: ' . $e->getMessage()]);
                 }
             } else {
-                if ($this->request_id) {
-                    \App\Models\OrderRequest::whereId($this->request_id)->update([
+                if ($editableRequest) {
+                    $editableRequest->update([
                         'payload' => $payload,
                         'status' => 0,
                         'rejection_note' => null,

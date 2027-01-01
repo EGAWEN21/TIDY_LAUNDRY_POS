@@ -2,15 +2,34 @@ import { defineStore } from 'pinia';
 
 import {
     db,
-    claimLegacyQueueRecords,
+    getCustomersForCurrentUser,
     getCurrentPosUserId,
     isOwnedByCurrentPosUser,
-    isSyncEligible
+    isSyncEligible,
+    replaceCustomerCatalog
 } from '../db';
 import axios from 'axios';
 import { useSyncEngine } from '../composables/useSyncEngine';
 
 const unwrapApiData = (response) => response?.data?.data ?? response?.data ?? {};
+const draftPersistenceByStore = new WeakMap();
+
+const today = () => new Date().toISOString().split('T')[0];
+const defaultDeliveryDate = () => {
+    const date = new Date();
+    date.setDate(date.getDate() + 2);
+    return date.toISOString().split('T')[0];
+};
+
+const hasMeaningfulDraft = (state) => state.cart.length > 0
+    || state.cartAddons.length > 0
+    || Boolean(state.cartCustomer)
+    || state.payments.length > 0
+    || Boolean(String(state.paymentNotes || '').trim())
+    || Number(state.discount || 0) !== 0
+    || Boolean(state.cartUuid)
+    || state.orderDate !== today()
+    || state.deliveryDate !== defaultDeliveryDate();
 
 export const usePosStore = defineStore('pos', {
     state: () => ({
@@ -28,11 +47,12 @@ export const usePosStore = defineStore('pos', {
         cartDiscountType: null,
         paymentNotes: '',
         discount: 0,
-        orderDate: new Date().toISOString().split('T')[0],
-        deliveryDate: (() => { const d = new Date(); d.setDate(d.getDate() + 2); return d.toISOString().split('T')[0]; })(),
+        orderDate: today(),
+        deliveryDate: defaultDeliveryDate(),
         customerQuery: '',
         isOnline: navigator.onLine,
         isSyncing: false,
+        isSubmittingOrder: false,
         lastSyncTimestamp: 0,
         needsReAuth: false,
         syncErrors: 0,
@@ -132,8 +152,6 @@ export const usePosStore = defineStore('pos', {
                 delete axios.defaults.headers.common['Authorization'];
             }
 
-            await claimLegacyQueueRecords();
-
             // ALWAYS load from local immediately so the UI is instantly usable
             await this.loadFromLocal();
 
@@ -173,34 +191,39 @@ export const usePosStore = defineStore('pos', {
                 }
             }, 60000); // 60 seconds
 
-            // Persist cart state to IndexedDB on every mutation
-            this.unsubscribeFromPersistence = this.$subscribe(async (mutation, state) => {
-                if (!window.PosConfig || !window.PosConfig.user) return;
-                
-                try {
-                    if (state.cart.length > 0 || state.cartAddons.length > 0 || state.cartCustomer) {
-                        await db.cart.put({
-                            id: window.PosConfig.user.id, // Isolate draft per user
-                            uuid: 'OFFLINE-CART',
-                            cart_uuid: state.cartUuid,
-                            user_id: window.PosConfig.user.id,
-                            items: JSON.parse(JSON.stringify(state.cart)),
-                            addons: JSON.parse(JSON.stringify(state.cartAddons)),
-                            customer_id: state.cartCustomer ? state.cartCustomer.id : null,
-                            total: state.cartTotal,
-                            tax: state.cartTax,
-                            discount: state.discount,
-                            payments: JSON.parse(JSON.stringify(state.payments)),
-                            status: 'draft',
-                            notes: state.paymentNotes
-                        });
-                    } else {
-                        // Cart has been explicitly cleared (e.g., checkout complete), so delete the draft
-                        await db.cart.delete(window.PosConfig.user.id);
+            // Serialize draft writes so checkout can wait for all earlier persistence before
+            // atomically enqueueing the order and retiring the draft.
+            this.unsubscribeFromPersistence = this.$subscribe((mutation, state) => {
+                if (!window.PosConfig || !window.PosConfig.user || state.isSubmittingOrder) return;
+
+                const userId = window.PosConfig.user.id;
+                const draft = hasMeaningfulDraft(state)
+                    ? {
+                        id: userId,
+                        uuid: 'OFFLINE-CART',
+                        cart_uuid: state.cartUuid,
+                        user_id: userId,
+                        items: JSON.parse(JSON.stringify(state.cart)),
+                        addons: JSON.parse(JSON.stringify(state.cartAddons)),
+                        customer_id: state.cartCustomer ? state.cartCustomer.id : null,
+                        total: state.cartTotal,
+                        tax: state.cartTax,
+                        discount: state.discount,
+                        discount_type: state.cartDiscountType,
+                        payments: JSON.parse(JSON.stringify(state.payments)),
+                        status: 'draft',
+                        notes: state.paymentNotes,
+                        order_date: state.orderDate,
+                        delivery_date: state.deliveryDate
                     }
-                } catch (err) {
-                    console.error('Failed to save draft to IndexedDB:', err);
-                }
+                    : null;
+                const previousWrite = draftPersistenceByStore.get(this) || Promise.resolve();
+                const nextWrite = previousWrite
+                    .catch(() => {})
+                    .then(() => draft ? db.cart.put(draft) : db.cart.delete(userId));
+
+                draftPersistenceByStore.set(this, nextWrite);
+                nextWrite.catch(err => console.error('Failed to save draft to IndexedDB:', err));
             });
         },
 
@@ -285,19 +308,7 @@ export const usePosStore = defineStore('pos', {
                 hasMore = page.has_more === true && cursor !== null;
             }
             
-            // Preserve any pending offline-created customers before clearing
-            const pendingCustomers = await db.customers
-                .where('sync_status').equals('pending')
-                .toArray();
-            
-            // Atomic swap: clear and write in one go
-            await db.customers.clear();
-            if (freshCustomers.length > 0) {
-                await db.customers.bulkAdd(freshCustomers);
-            }
-            if (pendingCustomers.length > 0) {
-                await db.customers.bulkPut(pendingCustomers);
-            }
+            await replaceCustomerCatalog(freshCustomers);
         },
 
         async loadFromLocal() {
@@ -305,7 +316,7 @@ export const usePosStore = defineStore('pos', {
             this.serviceTypes = await db.serviceTypes.toArray();
             this.serviceDetails = await db.serviceDetails.toArray();
             this.addons = (await db.addons.toArray()).sort((a, b) => b.id - a.id);
-            this.customers = (await db.customers.toArray()).sort((a, b) => b.id - a.id);
+            this.customers = (await getCustomersForCurrentUser()).sort((a, b) => b.id - a.id);
             
             const settings = await db.settings.get(1);
             if(settings) {
@@ -320,15 +331,26 @@ export const usePosStore = defineStore('pos', {
                     this.cartAddons = draft.addons || [];
                     this.payments = draft.payments || [];
                     this.discount = draft.discount || 0;
+                    this.cartDiscountType = draft.discount_type || null;
                     this.paymentNotes = draft.notes || '';
                     this.cartUuid = draft.cart_uuid || null;
-                    if (draft.customer_id) {
-                        this.cartCustomer = this.customers.find(c => c.id === draft.customer_id) || null;
+                    this.orderDate = draft.order_date || this.orderDate;
+                    this.deliveryDate = draft.delivery_date || this.deliveryDate;
+                    if (draft.customer_id !== null && draft.customer_id !== undefined) {
+                        this.cartCustomer = this.customers.find(
+                            customer => String(customer.id) === String(draft.customer_id)
+                        ) || null;
+                    } else {
+                        this.cartCustomer = null;
                     }
                 }
             }
         },
         
+        async flushDraftPersistence() {
+            await (draftPersistenceByStore.get(this) || Promise.resolve());
+        },
+
         async syncOfflineData() {
             const { runSync } = useSyncEngine();
             return await runSync(this);

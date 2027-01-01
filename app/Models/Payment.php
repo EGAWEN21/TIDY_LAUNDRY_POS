@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use App\Traits\UpdatesPosSyncTimestamp;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Payment extends Model
 {
@@ -16,6 +17,7 @@ class Payment extends Model
     use UpdatesPosSyncTimestamp;
     use SoftDeletes;
     protected $fillable = [
+        'reverses_payment_id',
         'payment_date',
         'customer_id',
         'customer_name',
@@ -23,9 +25,20 @@ class Payment extends Model
         'received_amount',
         'payment_type',
         'payment_note',
+        'void_reason',
         'financial_year_id',
         'created_by'
     ];
+
+    public function originalPayment(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'reverses_payment_id');
+    }
+
+    public function reversal(): HasOne
+    {
+        return $this->hasOne(self::class, 'reverses_payment_id');
+    }
 
     /* customer relation */
     public function customer(): BelongsTo

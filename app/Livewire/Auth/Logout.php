@@ -4,7 +4,6 @@ namespace App\Livewire\Auth;
 
 use Livewire\Component;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Session;
 
 class Logout extends Component
 {
@@ -15,12 +14,16 @@ class Logout extends Component
     //Perform Logout
     public function mount()
     {
-        if (Auth::check()) {
-            Auth::user()->update(['current_session_id' => null]);
+        $user = Auth::user();
+        if ($user) {
+            $user->tokens()->where('name', 'pos-pwa')->delete();
+            $user->update(['current_session_id' => null]);
         }
+
         Auth::logout();
-        Session::flush();
+        request()->session()->invalidate();
+        request()->session()->regenerateToken();
+
         return redirect('/');
     }
-
 }

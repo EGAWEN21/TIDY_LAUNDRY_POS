@@ -1,8 +1,12 @@
 <?php
 
+use App\Models\Customer;
+use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Service;
 use App\Models\ServiceDetail;
 use App\Models\ServiceType;
+use App\Models\User;
 use Illuminate\Contracts\Console\Kernel;
 
 $root = dirname(__DIR__, 2);
@@ -82,6 +86,40 @@ ServiceDetail::create([
     'service_id' => $service->id,
     'service_type_id' => $type->id,
     'service_price' => 10,
+]);
+$admin = User::where('email', 'admin@admin.com')->firstOrFail();
+$paymentCustomer = Customer::create([
+    'name' => 'E2E Void Customer',
+    'phone' => '5550004242',
+    'is_active' => 1,
+    'created_by' => $admin->id,
+]);
+$paymentOrder = Order::create([
+    'order_number' => 'E2E-VOID-ORDER',
+    'order_date' => now()->toDateString(),
+    'delivery_date' => now()->addDay()->toDateString(),
+    'customer_id' => $paymentCustomer->id,
+    'customer_name' => $paymentCustomer->name,
+    'total' => 42.50,
+    'status' => 0,
+    'created_by' => $admin->id,
+]);
+Payment::create([
+    'payment_date' => now()->toDateString(),
+    'customer_id' => $paymentCustomer->id,
+    'customer_name' => $paymentCustomer->name,
+    'order_id' => $paymentOrder->id,
+    'received_amount' => 42.50,
+    'payment_type' => 1,
+    'payment_note' => 'E2E original receipt',
+    'created_by' => $admin->id,
+]);
+User::create([
+    'name' => 'Second E2E Admin',
+    'email' => 'second-admin@example.com',
+    'password' => bcrypt('123456'),
+    'user_type' => 1,
+    'is_active' => 1,
 ]);
 
 fwrite(STDOUT, "Isolated E2E database prepared at {$databasePath}.\n");

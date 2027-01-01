@@ -70,6 +70,10 @@ class SyncOfflineOrdersAction
                     // (e.g. an unprivileged cashier resyncs an order that a manager already approved)
                     $existingOrder = Order::where('uuid', $uuid)->lockForUpdate()->first();
                     if ($existingOrder) {
+                        if ($existingOrder->created_by !== $user->id) {
+                            throw new \InvalidArgumentException('This order UUID belongs to another user.');
+                        }
+
                         $syncedIds[$uuid] = $existingOrder->id;
                         $requiresApproval[$uuid] = false;
                         return; // Already processed and approved, safely skip
@@ -77,6 +81,10 @@ class SyncOfflineOrdersAction
 
                     $existingRequest = OrderRequest::where('uuid', $uuid)->lockForUpdate()->first();
                     if ($existingRequest) {
+                        if ($existingRequest->created_by !== $user->id) {
+                            throw new \InvalidArgumentException('This order UUID belongs to another user.');
+                        }
+
                         if ($existingRequest->status == 2) {
                             // Order was previously rejected! We will resurrect it by updating it below.
                         } else {

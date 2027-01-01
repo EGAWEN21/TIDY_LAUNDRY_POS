@@ -1,5 +1,6 @@
 <?php
 
+
 namespace App\Livewire\Settings;
 
 use Livewire\Component;
@@ -62,6 +63,7 @@ class WhatsappSettings extends Component
 
     public function save()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_master');
         if ($this->whatsapp_enabled) {
             $this->validate([
                 'whatsapp_api_url' => 'required',

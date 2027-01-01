@@ -41,10 +41,16 @@
                                 <p>{{$item->email}}</p>
                             </td>
                             <td>
+                                @can('user_edit')
                                 <div class="form-switch switch-primary d-flex align-items-center gap-3" wire:click="toggle({{$item->id}})">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="switch1" @if($item->is_active == 1) checked @endif>
-                                    <label class="form-check-label line-height-1 fw-medium text-secondary-light" for="switch1"></label>
+                                    <input class="form-check-input" type="checkbox" role="switch" id="switch-{{$item->id}}" @if($item->is_active == 1) checked @endif>
+                                    <label class="form-check-label line-height-1 fw-medium text-secondary-light" for="switch-{{$item->id}}"></label>
                                 </div>
+                                @else
+                                <span class="badge {{ $item->is_active ? 'text-success-600 bg-success-100' : 'text-danger-600 bg-danger-100' }}">
+                                    {{ $item->is_active ? 'Active' : 'Inactive' }}
+                                </span>
+                                @endcan
                             </td>
                             <td class="text-center">
                                 <div class="d-flex align-items-center gap-10 justify-content-center">
@@ -138,7 +144,6 @@
                                         @endforeach
                                     </select>
                                     <small class="text-muted d-block mt-1">Hold Ctrl (Windows) or Cmd (Mac) to select multiple.</small>
-                                </div>
                                 </div>
                                 @endif
                                 <hr class="my-3"/>

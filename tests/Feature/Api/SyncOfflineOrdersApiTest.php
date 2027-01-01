@@ -220,6 +220,61 @@ class SyncOfflineOrdersApiTest extends TestCase
         $this->assertDatabaseMissing('order_requests', ['uuid' => $uuid]);
     }
 
+    public function test_another_users_request_uuid_cannot_resubmit_a_rejected_request(): void
+    {
+        $ownerRole = UserRole::forceCreate(['name' => 'Rejected Request Owner Role']);
+        $attackerRole = UserRole::forceCreate(['name' => 'Rejected Request Attacker Role']);
+        $this->grantPermissions($ownerRole, ['order_create']);
+        $this->grantPermissions($attackerRole, ['order_create']);
+
+        $owner = User::create([
+            'name' => 'Rejected Request Owner',
+            'email' => 'request-owner@example.com',
+            'password' => bcrypt('password'),
+            'user_type' => 2,
+            'role_id' => $ownerRole->id,
+            'is_active' => 1,
+        ]);
+        $attacker = User::create([
+            'name' => 'Rejected Request Attacker',
+            'email' => 'request-attacker@example.com',
+            'password' => bcrypt('password'),
+            'user_type' => 2,
+            'role_id' => $attackerRole->id,
+            'is_active' => 1,
+        ]);
+        $uuid = 'foreign-rejected-request-uuid';
+        $request = OrderRequest::create([
+            'request_number' => 'REQ-FOREIGN',
+            'created_by' => $owner->id,
+            'total_amount' => 10,
+            'payload' => ['note' => 'Owner payload'],
+            'status' => 2,
+            'rejection_reason' => 'Owner must correct this request',
+            'rejection_note' => 'Owner must correct this request',
+            'uuid' => $uuid,
+        ]);
+
+        $this->withToken($attacker->createToken('pos-token')->plainTextToken)
+            ->postJson('/api/pos/sync-orders', [
+                'orders' => [[
+                    'uuid' => $uuid,
+                ]],
+            ])
+            ->assertOk()
+            ->assertJsonPath(
+                "failed.{$uuid}",
+                'Validation/Sync Error: This order UUID belongs to another user.',
+            )
+            ->assertJsonMissingPath("synced_orders.{$uuid}");
+
+        $request->refresh();
+        $this->assertSame($owner->id, $request->created_by);
+        $this->assertSame(2, $request->status);
+        $this->assertSame('Owner must correct this request', $request->rejection_reason);
+        $this->assertSame(['note' => 'Owner payload'], $request->payload);
+    }
+
     public function test_it_returns_rejected_requests_with_the_canonical_reason(): void
     {
         $role = UserRole::forceCreate(['name' => 'Rejected Request Cashier']);

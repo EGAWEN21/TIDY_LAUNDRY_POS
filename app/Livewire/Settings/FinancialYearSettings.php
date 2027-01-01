@@ -6,6 +6,8 @@ use Livewire\Component;
 use App\Models\FinancialYear;
 use App\Models\Translation;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class FinancialYearSettings extends Component
@@ -16,6 +18,8 @@ class FinancialYearSettings extends Component
     public $end_date;
     public $year;
     public $edityear;
+    #[Locked]
+    public $edit_year_id;
     public $search_query;
     public $lang;
     /* render the page */
@@ -44,6 +48,7 @@ class FinancialYearSettings extends Component
     /* create financial year */
     public function create()
     {
+        Gate::authorize('setting_financial_year');
         $this->validate([
             'year' => 'required',
             'start_date'    => 'required',
@@ -67,8 +72,10 @@ class FinancialYearSettings extends Component
     /* set the content for edit */
     public function edit($id)
     {
+        Gate::authorize('setting_financial_year');
         $this->resetErrorBag();
-        $this->edityear = FinancialYear::where('id', $id)->first();
+        $this->edityear = FinancialYear::findOrFail($id);
+        $this->edit_year_id = $this->edityear->id;
         $this->start_date = $this->edityear->starting_date;
         $this->end_date = $this->edityear->ending_date;
         $this->year = $this->edityear->year;
@@ -76,12 +83,19 @@ class FinancialYearSettings extends Component
     /* update financial year */
     public function update()
     {
+        Gate::authorize('setting_financial_year');
+        $this->validate([
+            'year' => 'required',
+            'start_date' => 'required',
+            'end_date' => 'required',
+        ]);
+        $financialYear = FinancialYear::findOrFail($this->edit_year_id);
         /* if edityear is exists */
-        if ($this->edityear) {
-            $this->edityear->starting_date = $this->start_date;
-            $this->edityear->ending_date = $this->end_date;
-            $this->edityear->year = $this->year;
-            $this->edityear->save();
+        if ($financialYear) {
+            $financialYear->starting_date = $this->start_date;
+            $financialYear->ending_date = $this->end_date;
+            $financialYear->year = $this->year;
+            $financialYear->save();
             $this->dispatch('closemodal');
             $this->dispatch(
                 'alert',

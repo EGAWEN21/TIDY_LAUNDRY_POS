@@ -25,50 +25,70 @@ class CalculateCartTotals
     public static function execute($cartItems, float $addonTotal = 0, float $discount = 0): array
     {
         $settings = (new MasterSettings())->siteData();
-        $taxPercentage = (float) ($settings['default_tax_percentage'] ?? 0);
+        $taxPercentage = self::money((float) ($settings['default_tax_percentage'] ?? 0));
         $taxType = (int) ($settings['default_tax_mode'] ?? 1); // 1 = Exclusive, 2 = Inclusive
 
-        // Calculate SubTotal strictly from the DTOs
-        $subTotal = 0;
+        if ($taxPercentage < 0 || ! in_array($taxType, [1, 2], true)) {
+            throw new \InvalidArgumentException('Tax settings are invalid.');
+        }
+        if (! is_finite($addonTotal) || $addonTotal < 0) {
+            throw new \InvalidArgumentException('Addon total must be a finite, non-negative amount.');
+        }
+        if (! is_finite($discount) || $discount < 0) {
+            throw new \InvalidArgumentException('Discount must be a finite, non-negative amount.');
+        }
+
+        $subTotal = 0.0;
         foreach ($cartItems as $item) {
-            // Force strict casting in case of malformed data
-            if ($item instanceof CartItemData) {
-                $subTotal += ($item->service_price * $item->service_quantity);
-            } else {
-                // Legacy array fallback during migration
-                $subTotal += ($item['price'] ?? 0) * ($item['quantity'] ?? 1);
+            $price = $item instanceof CartItemData
+                ? $item->service_price
+                : (float) ($item['price'] ?? 0);
+            $quantity = $item instanceof CartItemData
+                ? $item->service_quantity
+                : (int) ($item['quantity'] ?? 1);
+
+            if (! is_finite($price) || $price < 0 || $quantity <= 0) {
+                throw new \InvalidArgumentException('Cart lines require a finite, non-negative price and positive quantity.');
             }
+
+            $subTotal = self::money($subTotal + self::money(self::money($price) * $quantity));
         }
 
-        $grossTotal = $subTotal + $addonTotal;
-        $taxAmount = 0;
+        $addonTotal = self::money($addonTotal);
+        $grossTotal = self::money($subTotal + $addonTotal);
 
-        // Calculate Tax exactly as Vue PWA does
         if ($taxType === 2) {
-            // Tax Inclusive: The gross price already includes the tax
             $taxFree = $grossTotal * (100 / (100 + $taxPercentage));
-            $taxAmount = $grossTotal - $taxFree;
-            $taxableAmount = $taxFree;
-            $finalTotal = $grossTotal - $discount;
+            $taxAmount = self::money($grossTotal - $taxFree);
+            $taxableAmount = self::money($grossTotal - $taxAmount);
+            $preDiscountTotal = $grossTotal;
         } else {
-            // Tax Exclusive: Tax is added on top of the gross price
-            $taxAmount = $grossTotal * ($taxPercentage / 100);
+            $taxAmount = self::money($grossTotal * ($taxPercentage / 100));
             $taxableAmount = $grossTotal;
-            $finalTotal = ($grossTotal + $taxAmount) - $discount;
+            $preDiscountTotal = self::money($grossTotal + $taxAmount);
         }
 
-        // Ensure final total never goes below zero
-        $finalTotal = max(0, $finalTotal);
+        $discount = min(self::money($discount), $preDiscountTotal);
+        $finalTotal = self::money($preDiscountTotal - $discount);
 
         return [
-            'sub_total' => round($subTotal, 2),
-            'addon_total' => round($addonTotal, 2),
-            'discount' => round($discount, 2),
-            'tax_percentage' => round($taxPercentage, 2),
-            'tax_amount' => round($taxAmount, 2),
+            'sub_total' => $subTotal,
+            'addon_total' => $addonTotal,
+            'discount' => $discount,
+            'tax_percentage' => $taxPercentage,
+            'tax_amount' => $taxAmount,
             'tax_type' => $taxType,
-            'taxable_amount' => round($taxableAmount, 2),
-            'total' => round($finalTotal, 2)
+            'taxable_amount' => $taxableAmount,
+            'total' => $finalTotal,
         ];
+    }
+
+    private static function money(float $amount): float
+    {
+        if (! is_finite($amount)) {
+            throw new \InvalidArgumentException('Money values must be finite.');
+        }
+
+        return round($amount, 2, PHP_ROUND_HALF_UP);
     }
 }

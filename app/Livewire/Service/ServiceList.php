@@ -6,6 +6,7 @@ use Livewire\Component;
 use App\Models\Service;
 use App\Models\ServiceDetail;
 use App\Models\Translation;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Title;
 
 class ServiceList extends Component
@@ -36,6 +37,7 @@ class ServiceList extends Component
     /* delete the service */
     public function delete($id)
     {
+        Gate::authorize('service_delete');
         try {
             $service = Service::findOrFail($id);
             $service->delete();

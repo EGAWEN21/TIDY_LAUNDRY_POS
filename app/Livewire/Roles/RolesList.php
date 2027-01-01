@@ -7,6 +7,10 @@ use Livewire\Component;
 use App\Models\Translation;
 use App\Models\UserRole;
 use App\Models\UserRolePermission;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class RolesList extends Component
@@ -32,6 +36,8 @@ class RolesList extends Component
     public $roles;
     public $role;
     public $editRole;
+    #[Locked]
+    public $edit_role_id;
     public $search_query;
     public $lang ;
     public $permissions;
@@ -76,6 +82,7 @@ class RolesList extends Component
     /* create user role */
     public function create()
     {
+        Gate::authorize('role_create');
         $this->validate([
             'name' => 'required',
         ]);
@@ -84,29 +91,22 @@ class RolesList extends Component
         $userRole->name = $this->name;
         $userRole->save();
 
-        foreach ($this->selected_permissions as $permission => $value) {
-            if ($value === true) {
-                $rolePermission  = new UserRolePermission();
-                $rolePermission->role_id = $userRole->id;
-                $rolePermission->permission_id = Permission::where('name', $permission)->first()->id;
-                $rolePermission->permission_name = $permission;
-                $rolePermission->name = $this->name;
-                $rolePermission->save();
-            }
-        }
+        $this->syncRolePermissions($userRole);
         $this->dispatch('alert', [
             'type' => 'success',
             'message' => 'Role created successfully!'
         ]);
-        \Illuminate\Support\Facades\Cache::forget('permissions');
+        Cache::forget('permissions');
         $this->dispatch('closemodal');
     }
 
     /* set the content for edit */
     public function edit($id)
     {
-        $this->editRole = UserRole::where('id', $id)->first();
-        $permissions = UserRolePermission::where('role_id', $id)->get();
+        Gate::authorize('role_edit');
+        $this->editRole = UserRole::findOrFail($id);
+        $this->edit_role_id = $this->editRole->id;
+        $permissions = UserRolePermission::where('role_id', $this->edit_role_id)->get();
         $this->selected_permissions = [];
         foreach ($permissions as $permission) {
             $this->selected_permissions[$permission->permission_name] = true;
@@ -117,28 +117,25 @@ class RolesList extends Component
     /* update user role */
     public function update()
     {
+        Gate::authorize('role_edit');
         $this->validate([
             'name' => 'required',
         ]);
-        $this->editRole->name = $this->name;
-        $this->editRole->save();
 
-        UserRolePermission::whereRoleId($this->editRole->id)->delete();
-        foreach ($this->selected_permissions as $permission => $value) {
-            if ($value === true) {
-                $rolePermission  = new UserRolePermission();
-                $rolePermission->role_id = $this->editRole->id;
-                $rolePermission->permission_id = Permission::where('name', $permission)->first()->id;
-                $rolePermission->permission_name = $permission;
-                $rolePermission->name = $this->name;
-                $rolePermission->save();
-            }
-        }
+        DB::transaction(function (): void {
+            $role = UserRole::query()->lockForUpdate()->findOrFail($this->edit_role_id);
+            $role->name = $this->name;
+            $role->save();
+
+            UserRolePermission::whereRoleId($role->id)->delete();
+            $this->syncRolePermissions($role);
+            $this->editRole = $role;
+        });
         $this->dispatch('alert', [
             'type' => 'success',
             'message' => 'Role updated successfully!'
         ]);
-        \Illuminate\Support\Facades\Cache::forget('permissions');
+        Cache::forget('permissions');
         $this->dispatch('closemodal');
     }
 
@@ -156,6 +153,7 @@ class RolesList extends Component
         $this->resetErrorBag();
         $this->name = '';
         $this->editRole = null;
+        $this->edit_role_id = null;
         $permissions = Permission::get();
         foreach ($permissions as $permission) {
             $this->selected_permissions[$permission->name] = true;
@@ -165,13 +163,36 @@ class RolesList extends Component
     //delete role
     public function delete($id)
     {
-        UserRole::where('id', $id)->delete();
-        UserRolePermission::where('role_id', $id)->delete();
+        Gate::authorize('role_delete');
+        $role = UserRole::findOrFail($id);
+        DB::transaction(function () use ($role): void {
+            $role->delete();
+            UserRolePermission::where('role_id', $role->id)->delete();
+        });
         $this->dispatch('alert', [
             'type' => 'success',
             'message' => 'Role deleted successfully!'
         ]);
-        \Illuminate\Support\Facades\Cache::forget('permissions');
+        Cache::forget('permissions');
+    }
+
+    private function syncRolePermissions(UserRole $role): void
+    {
+        $selectedNames = collect($this->selected_permissions)
+            ->filter(fn ($selected) => $selected === true)
+            ->keys();
+
+        Permission::query()
+            ->whereIn('name', $selectedNames)
+            ->get()
+            ->each(function (Permission $permission) use ($role): void {
+                $rolePermission = new UserRolePermission();
+                $rolePermission->role_id = $role->id;
+                $rolePermission->permission_id = $permission->id;
+                $rolePermission->permission_name = $permission->name;
+                $rolePermission->name = $role->name;
+                $rolePermission->save();
+            });
     }
 
     //handle checkbox change

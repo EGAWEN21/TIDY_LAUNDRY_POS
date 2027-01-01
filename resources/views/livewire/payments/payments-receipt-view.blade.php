@@ -20,6 +20,7 @@
                       <th scope="col" class="">{{ $lang->data['amount'] ?? 'Amount' }}</th>
                       <th scope="col" class=""> {{ $lang->data['payment_type'] ?? 'Payment Type' }}</th>
                       <th scope="col" class=""> {{ $lang->data['note'] ?? 'Note' }}</th>  
+                      <th scope="col">Status / Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -52,6 +53,24 @@
                             </td>
                             <td>
                                 <p class="">{{ $row->payment_note ? $row->payment_note : '-'}}</p>
+                                @if($row->void_reason)
+                                    <p class="text-danger text-xs mb-0">Reason: {{ $row->void_reason }}</p>
+                                @endif
+                            </td>
+                            <td>
+                                @if($row->reverses_payment_id)
+                                    <span class="badge bg-danger-100 text-danger-600">Reversal of #{{ $row->reverses_payment_id }}</span>
+                                @elseif($row->reversal)
+                                    <span class="badge bg-neutral-200 text-neutral-700">Voided by #{{ $row->reversal->id }}</span>
+                                @elseif(auth()->user()->hasPermission('payment_void'))
+                                    <button type="button" class="btn btn-sm btn-outline-danger"
+                                        wire:click="openVoid({{ $row->id }})"
+                                        data-bs-toggle="modal" data-bs-target="#voidPaymentModal">
+                                        Void
+                                    </button>
+                                @else
+                                    <span class="text-secondary-light">Recorded</span>
+                                @endif
                             </td>
                         </tr>
                         @endforeach
@@ -92,53 +111,28 @@
         </div>
     </div>
 
-    <div class="modal fade" id="exampleModal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-lg modal-dialog modal-dialog-centered">
+    <div wire:ignore.self class="modal fade" id="voidPaymentModal" tabindex="-1" aria-labelledby="voidPaymentModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content radius-16 bg-base">
-                <div class="modal-header py-16 px-24 border border-top-0 border-start-0 border-end-0">
-                    <h1 class="modal-title text-md" id="exampleModalLabel">{{ $lang->data['add_new_customer'] ?? 'Add New Customer' }}</h1>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                </div>
-                <div class="modal-body p-24">
-                    <form action="#">
-                        <div class="row">   
-                            <div class="col-6 mb-20">
-                                <label for="name" class="form-label fw-semibold text-primary-light text-sm mb-8">{{ $lang->data['customer_name'] ?? 'Customer Name' }} <span class="text-danger">*</span></label>
-                                <input type="text" class="form-control radius-8" placeholder="{{ $lang->data['enter_customer_name'] ?? 'Enter Customer Name' }}" wire:model="name" >
-                            </div>
-                            <div class="col-6 mb-20">
-                                <label for="name" class="form-label fw-semibold text-primary-light text-sm mb-8">{{ $lang->data['phone_number'] ?? 'Phone Number' }} <span class="text-danger">*</span></label>
-                                <input type="text" class="form-control radius-8" placeholder="{{ $lang->data['enter_phone_number'] ?? 'Enter Phone Number' }}" wire:model="name" >
-                            </div>
-                            <div class="col-6 mb-20">
-                                <label for="name" class="form-label fw-semibold text-primary-light text-sm mb-8">{{ $lang->data['email'] ?? 'Email' }} <span class="text-danger">*</span></label>
-                                <input type="text" class="form-control radius-8" placeholder="{{ $lang->data['enter_email'] ?? 'Enter Email' }}" wire:model="name" >
-                            </div>
-                            <div class="col-6 mb-20">
-                                <label for="name" class="form-label fw-semibold text-primary-light text-sm mb-8">{{ $lang->data['tax_number'] ?? 'Tax Number' }}</label>
-                                <input type="text" class="form-control radius-8" placeholder="{{ $lang->data['enter_tax_number'] ?? 'Enter Tax Number' }}" wire:model="name" >
-                            </div>
-                            <div class="col-12 mb-20">
-                                <label for="name" class="form-label fw-semibold text-primary-light text-sm mb-8">{{ $lang->data['address'] ?? 'Address' }}</label>
-                                <textarea class="form-control radius-8" placeholder="{{ $lang->data['enter_address'] ?? 'Enter Address' }}" wire:model="name" ></textarea>
-                            </div>
-                            <div class="col-12 tw-mt-6">
-                                <div class="form-switch switch-primary d-flex align-items-center gap-3">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="switch1" checked="">
-                                    <label class="form-check-label line-height-1 fw-medium text-secondary-light" for="switch1">Active</label>
-                                </div>
-                            </div>
-                            <div class="d-flex align-items-start justify-content-end gap-3 mt-24">
-                                <button type="reset" class="border border-danger-600 bg-hover-danger-200 text-danger-600 text-md px-40 py-11 radius-8"> 
-                                {{ $lang->data['cancel'] ?? 'Cancel' }}
-                                </button>
-                                <button type="submit" class="btn btn-primary border border-primary-600 text-md px-24 py-12 radius-8"> 
-                                {{ $lang->data['save'] ?? 'Save' }}
-                                </button>
-                            </div>
-                        </div>
-                    </form>
-                </div>
+                <form wire:submit="voidPayment">
+                    <div class="modal-header py-16 px-24 border border-top-0 border-start-0 border-end-0">
+                        <h1 class="modal-title text-md" id="voidPaymentModalLabel">Void Payment</h1>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body p-24">
+                        <p class="text-secondary-light">The original payment remains in the audit history. An equal-and-opposite reversal will be recorded.</p>
+                        <label for="void_reason" class="form-label fw-semibold text-primary-light text-sm mb-8">Reason <span class="text-danger">*</span></label>
+                        <textarea id="void_reason" class="form-control radius-8 @error('void_reason') is-invalid @enderror"
+                            rows="4" maxlength="1000" wire:model="void_reason" required></textarea>
+                        @error('void_reason')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger">Record Void Reversal</button>
+                    </div>
+                </form>
             </div>
         </div>
     </div>

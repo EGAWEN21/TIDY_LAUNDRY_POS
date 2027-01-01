@@ -11,6 +11,7 @@ use App\Models\Customer;
 use App\Models\User;
 use App\Models\Translation;
 use Livewire\Attributes\Title;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\DB;
 
@@ -59,6 +60,9 @@ class RecycleBin extends Component
 
     public function switchTab($tab)
     {
+        abort_unless(in_array($tab, ['orders', 'customers', 'staff'], true), 404);
+        $this->authorizeTab($tab);
+
         $this->currentTab = $tab;
         $this->selectedItems = [];
         $this->search_query = '';
@@ -67,18 +71,82 @@ class RecycleBin extends Component
 
     public function loadData()
     {
+        $this->authorizeTab($this->currentTab);
+
         if ($this->currentTab == 'orders') {
             $this->loadTrashedOrders();
         } elseif ($this->currentTab == 'customers') {
             $this->loadTrashedCustomers();
         } elseif ($this->currentTab == 'staff') {
             $this->loadTrashedStaff();
+        } else {
+            abort(404);
         }
+    }
+
+    private function authorizeTab(string $tab): void
+    {
+        $authorized = match ($tab) {
+            'orders' => Gate::allows('order_restore') || Gate::allows('order_force_delete'),
+            'customers' => Gate::allows('customer_restore') || Gate::allows('customer_force_delete'),
+            'staff' => Gate::allows('user_restore') || Gate::allows('user_force_delete'),
+            default => false,
+        };
+
+        abort_unless($authorized, 403);
+    }
+
+    private function getViewableTrashedOrderQuery()
+    {
+        $query = Order::onlyTrashed();
+
+        if (Auth::user()->user_type != 1 && Auth::user()->viewable_staff_orders !== 'all') {
+            $viewableIds = [Auth::id()];
+            if (!empty(Auth::user()->viewable_staff_orders)) {
+                $viewableIds = array_merge($viewableIds, explode(',', Auth::user()->viewable_staff_orders));
+            }
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query;
+    }
+
+    private function getSelectedViewableTrashedOrders()
+    {
+        return $this->getSelectedTrashedModels($this->getViewableTrashedOrderQuery());
+    }
+
+    private function getViewableTrashedCustomerQuery()
+    {
+        $query = Customer::onlyTrashed();
+        $viewableIds = Auth::user()->getViewableCustomerUserIds();
+
+        if ($viewableIds !== 'all') {
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query;
+    }
+
+    private function getTrashedStaffQuery()
+    {
+        return User::onlyTrashed()->where('user_type', 2);
+    }
+
+    private function getSelectedTrashedModels($query)
+    {
+        $ids = array_values(array_unique(array_map('intval', $this->selectedItems)));
+        $models = $query->whereIn('id', $ids)->get();
+        abort_if($models->count() !== count($ids), 404);
+
+        return $models;
     }
 
     public function loadTrashedOrders()
     {
-        $query = Order::onlyTrashed()->with('details', 'addons', 'deletedBy')->orderBy('deleted_at', 'DESC');
+        $query = $this->getViewableTrashedOrderQuery()
+            ->with('details', 'addons', 'deletedBy')
+            ->orderBy('deleted_at', 'DESC');
 
         if ($this->search_query) {
             $searchQuery = $this->search_query;
@@ -98,14 +166,13 @@ class RecycleBin extends Component
 
     public function loadTrashedCustomers()
     {
-        $query = Customer::onlyTrashed()->orderBy('deleted_at', 'DESC');
-        $viewable_ids = \Illuminate\Support\Facades\Auth::user()->getViewableCustomerUserIds();
-        if ($viewable_ids !== 'all') {
-            $query->whereIn('created_by', $viewable_ids);
-        }
+        $query = $this->getViewableTrashedCustomerQuery()->orderBy('deleted_at', 'DESC');
         if ($this->search_query) {
-            $query->where('name', 'like', '%' . sanitize_search($this->search_query) . '%')
-                  ->orWhere('phone', 'like', '%' . sanitize_search($this->search_query) . '%');
+            $searchQuery = sanitize_search($this->search_query);
+            $query->where(function ($customerQuery) use ($searchQuery) {
+                $customerQuery->where('name', 'like', '%' . $searchQuery . '%')
+                    ->orWhere('phone', 'like', '%' . $searchQuery . '%');
+            });
         }
         $this->customers = $query->get()->map(function ($c) {
             $c->days_remaining = 90 - now()->diffInDays($c->deleted_at);
@@ -115,10 +182,13 @@ class RecycleBin extends Component
 
     public function loadTrashedStaff()
     {
-        $query = User::onlyTrashed()->with('role')->where('user_type', 2)->orderBy('deleted_at', 'DESC');
+        $query = $this->getTrashedStaffQuery()->with('role')->orderBy('deleted_at', 'DESC');
         if ($this->search_query) {
-            $query->where('name', 'like', '%' . sanitize_search($this->search_query) . '%')
-                  ->orWhere('email', 'like', '%' . sanitize_search($this->search_query) . '%');
+            $searchQuery = sanitize_search($this->search_query);
+            $query->where(function ($staffQuery) use ($searchQuery) {
+                $staffQuery->where('name', 'like', '%' . $searchQuery . '%')
+                    ->orWhere('email', 'like', '%' . $searchQuery . '%');
+            });
         }
         $this->staff = $query->get()->map(function ($s) {
             $s->days_remaining = 90 - now()->diffInDays($s->deleted_at);
@@ -144,15 +214,13 @@ class RecycleBin extends Component
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            DB::transaction(function () {
-                foreach ($this->selectedItems as $id) {
-                    $order = Order::onlyTrashed()->find($id);
-                    if ($order) {
-                        $order->restore();
-                        OrderDetail::onlyTrashed()->where('order_id', $id)->restore();
-                        OrderAddonDetail::onlyTrashed()->where('order_id', $id)->restore();
-                        Payment::onlyTrashed()->where('order_id', $id)->restore();
-                    }
+            $orders = $this->getSelectedViewableTrashedOrders();
+            DB::transaction(function () use ($orders) {
+                foreach ($orders as $order) {
+                    $order->restore();
+                    OrderDetail::onlyTrashed()->where('order_id', $order->id)->restore();
+                    OrderAddonDetail::onlyTrashed()->where('order_id', $order->id)->restore();
+                    Payment::onlyTrashed()->where('order_id', $order->id)->restore();
                 }
             });
         } elseif ($this->currentTab == 'customers') {
@@ -160,18 +228,15 @@ class RecycleBin extends Component
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            $query = Customer::onlyTrashed()->whereIn('id', $this->selectedItems);
-            $viewable_ids = \Illuminate\Support\Facades\Auth::user()->getViewableCustomerUserIds();
-            if ($viewable_ids !== 'all') {
-                $query->whereIn('created_by', $viewable_ids);
-            }
-            $query->restore();
+            $customers = $this->getSelectedTrashedModels($this->getViewableTrashedCustomerQuery());
+            Customer::onlyTrashed()->whereKey($customers->modelKeys())->restore();
         } elseif ($this->currentTab == 'staff') {
             if (!Gate::allows('user_restore')) {
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            User::onlyTrashed()->whereIn('id', $this->selectedItems)->restore();
+            $staff = $this->getSelectedTrashedModels($this->getTrashedStaffQuery());
+            User::onlyTrashed()->whereKey($staff->modelKeys())->restore();
         }
 
         $this->selectedItems = [];
@@ -190,15 +255,13 @@ class RecycleBin extends Component
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            DB::transaction(function () {
-                foreach ($this->selectedItems as $id) {
-                    $order = Order::onlyTrashed()->find($id);
-                    if ($order) {
-                        OrderDetail::onlyTrashed()->where('order_id', $id)->forceDelete();
-                        OrderAddonDetail::onlyTrashed()->where('order_id', $id)->forceDelete();
-                        Payment::onlyTrashed()->where('order_id', $id)->forceDelete();
-                        $order->forceDelete();
-                    }
+            $orders = $this->getSelectedViewableTrashedOrders();
+            DB::transaction(function () use ($orders) {
+                foreach ($orders as $order) {
+                    OrderDetail::onlyTrashed()->where('order_id', $order->id)->forceDelete();
+                    OrderAddonDetail::onlyTrashed()->where('order_id', $order->id)->forceDelete();
+                    Payment::onlyTrashed()->where('order_id', $order->id)->forceDelete();
+                    $order->forceDelete();
                 }
             });
         } elseif ($this->currentTab == 'customers') {
@@ -206,18 +269,15 @@ class RecycleBin extends Component
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            $query = Customer::onlyTrashed()->whereIn('id', $this->selectedItems);
-            $viewable_ids = \Illuminate\Support\Facades\Auth::user()->getViewableCustomerUserIds();
-            if ($viewable_ids !== 'all') {
-                $query->whereIn('created_by', $viewable_ids);
-            }
-            $query->forceDelete();
+            $customers = $this->getSelectedTrashedModels($this->getViewableTrashedCustomerQuery());
+            Customer::onlyTrashed()->whereKey($customers->modelKeys())->forceDelete();
         } elseif ($this->currentTab == 'staff') {
             if (!Gate::allows('user_force_delete')) {
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            User::onlyTrashed()->whereIn('id', $this->selectedItems)->forceDelete();
+            $staff = $this->getSelectedTrashedModels($this->getTrashedStaffQuery());
+            User::onlyTrashed()->whereKey($staff->modelKeys())->forceDelete();
         }
 
         $this->selectedItems = [];
@@ -233,7 +293,7 @@ class RecycleBin extends Component
                 return;
             }
             DB::transaction(function () {
-                $orders = Order::onlyTrashed()->get();
+                $orders = $this->getViewableTrashedOrderQuery()->get();
                 foreach ($orders as $order) {
                     OrderDetail::onlyTrashed()->where('order_id', $order->id)->forceDelete();
                     OrderAddonDetail::onlyTrashed()->where('order_id', $order->id)->forceDelete();
@@ -246,18 +306,13 @@ class RecycleBin extends Component
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            $query = Customer::onlyTrashed();
-            $viewable_ids = \Illuminate\Support\Facades\Auth::user()->getViewableCustomerUserIds();
-            if ($viewable_ids !== 'all') {
-                $query->whereIn('created_by', $viewable_ids);
-            }
-            $query->forceDelete();
+            $this->getViewableTrashedCustomerQuery()->forceDelete();
         } elseif ($this->currentTab == 'staff') {
             if (!Gate::allows('user_force_delete')) {
                 $this->dispatch('alert', ['type' => 'error', 'message' => 'Unauthorized!']);
                 return;
             }
-            User::onlyTrashed()->where('user_type', 2)->forceDelete();
+            $this->getTrashedStaffQuery()->forceDelete();
         }
 
         $this->selectedItems = [];

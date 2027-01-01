@@ -60,7 +60,7 @@
 <script setup>
 import { ref } from 'vue';
 import { usePosStore } from '../../stores/posStore';
-import { db, getCurrentPosUserId } from '../../db';
+import { getCurrentPosUserId, saveOfflineCustomer } from '../../db';
 import { toast } from 'vue3-toastify';
 
 const pos = usePosStore();
@@ -108,20 +108,15 @@ const createCustomer = async () => {
     sync_status: 'pending'
   };
   
-  await db.customers.add(cust);
+  try {
+    await saveOfflineCustomer(cust, userId);
+  } catch (error) {
+    console.error('Failed to save offline customer:', error);
+    toast.error('Customer was not saved locally. Your entered details are still available; free storage and try again.');
+    return;
+  }
+
   pos.customers.push(cust);
-  
-  // Add to sync queue
-  await db.syncQueue.add({
-    user_id: userId,
-    uuid: cust.uuid,
-    type: 'customer',
-    data: cust,
-    timestamp: Date.now(),
-    status: 'pending',
-    retry_count: 0
-  });
-  
   emit('customerCreated', cust);
   
   // Reset form

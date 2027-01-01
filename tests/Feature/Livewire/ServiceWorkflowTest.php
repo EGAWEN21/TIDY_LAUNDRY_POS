@@ -26,10 +26,12 @@ class ServiceWorkflowTest extends TestCase
             'is_active' => 1,
         ]);
 
+        $icon = $this->existingIcon();
+
         Livewire::actingAs($user)
             ->test(ServiceManage::class)
             ->set('service_name', 'Wash and Fold')
-            ->set('imageicon', ['path' => 'existing-icon.png'])
+            ->set('imageicon', ['path' => $icon])
             ->call('add', 1)
             ->set('servicetypes.2', $serviceType->id)
             ->set('prices.2', 125)
@@ -40,7 +42,7 @@ class ServiceWorkflowTest extends TestCase
 
         $this->assertDatabaseHas('services', [
             'id' => $service->id,
-            'icon' => 'existing-icon.png',
+            'icon' => $icon,
             'is_active' => 1,
         ]);
         $this->assertDatabaseHas('service_details', [
@@ -63,7 +65,7 @@ class ServiceWorkflowTest extends TestCase
         Livewire::actingAs($user)
             ->test(ServiceManage::class)
             ->set('service_name', 'Missing Type Service')
-            ->set('imageicon', ['path' => 'existing-icon.png'])
+            ->set('imageicon', ['path' => $this->existingIcon()])
             ->call('save')
             ->assertHasErrors(['inputerror']);
 
@@ -86,9 +88,11 @@ class ServiceWorkflowTest extends TestCase
             'service_type_name' => 'New Type',
             'is_active' => 1,
         ]);
+        $oldIcon = $this->existingIcon();
+        $newIcon = 'lucide:shirt';
         $service = Service::create([
             'service_name' => 'Existing Service',
-            'icon' => 'old-icon.png',
+            'icon' => $oldIcon,
             'is_active' => 1,
         ]);
         ServiceDetail::create([
@@ -100,7 +104,7 @@ class ServiceWorkflowTest extends TestCase
         Livewire::actingAs($user)
             ->test(ServiceEdit::class, ['id' => $service->id])
             ->set('service_name', 'Updated Service')
-            ->set('imageicon', ['path' => 'new-icon.png'])
+            ->set('imageicon', ['path' => $newIcon])
             ->set('servicetypes.2', $newType->id)
             ->set('prices.2', 90)
             ->call('save')
@@ -109,7 +113,7 @@ class ServiceWorkflowTest extends TestCase
         $this->assertDatabaseHas('services', [
             'id' => $service->id,
             'service_name' => 'Updated Service',
-            'icon' => 'new-icon.png',
+            'icon' => $newIcon,
         ]);
         $this->assertDatabaseMissing('service_details', [
             'service_id' => $service->id,

@@ -7,7 +7,9 @@ use Livewire\Component;
 use App\Models\Order;
 use App\Models\Translation;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 
 class OrderStatusScreen extends Component
 {
@@ -20,21 +22,9 @@ class OrderStatusScreen extends Component
     #[Title('Order Status Screen')]
     public function render()
     {
-        $pending_orders = Order::where('status', 0)->latest();
-        $processing_orders = Order::where('status', 1)->latest();
-        $ready_orders = Order::where('status', 2)->latest();
-        if (Auth::user()->user_type == 1 || Auth::user()->viewable_staff_orders === 'all') {
-
-        } else {
-            $viewable_ids = [Auth::user()->id];
-            if (!empty(Auth::user()->viewable_staff_orders)) {
-                $extra_ids = explode(',', Auth::user()->viewable_staff_orders);
-                $viewable_ids = array_merge($viewable_ids, $extra_ids);
-            }
-            $pending_orders->whereIn('created_by', $viewable_ids)->where('status', 0);
-            $processing_orders->whereIn('created_by', $viewable_ids)->where('status', 1);
-            $ready_orders->whereIn('created_by', $viewable_ids)->where('status', 2);
-        }
+        $pending_orders = $this->visibleOrderQuery()->where('status', 0)->latest();
+        $processing_orders = $this->visibleOrderQuery()->where('status', 1)->latest();
+        $ready_orders = $this->visibleOrderQuery()->where('status', 2)->latest();
 
         switch ($this->dateFilter) {
             case 'today':
@@ -68,7 +58,7 @@ class OrderStatusScreen extends Component
     /* process before render */
     public function mount()
     {
-        if (!\Illuminate\Support\Facades\Gate::allows('order_status_change')) {
+        if (!Gate::allows('order_status_change')) {
             abort(404);
         }
         if (session()->has('selected_language')) {  /* if session has selected language */
@@ -82,17 +72,19 @@ class OrderStatusScreen extends Component
     }
     public function changestatus($order, $status)
     {
-        $statusInt = 0;
-        switch ($status) {
-            case 'processing': $statusInt = 1;
-                break;
-            case 'ready': $statusInt = 2;
-                break;
-            case 'pending': $statusInt = 0;
-                break;
+        if (!Gate::allows('order_status_change')) {
+            abort(404);
         }
 
-        $result = \App\Actions\Orders\ChangeOrderStatusAction::execute($order, $statusInt);
+        $target = $this->visibleOrderQuery()->findOrFail((int) $order);
+        $statusInt = match ($status) {
+            'processing' => 1,
+            'ready' => 2,
+            'pending' => 0,
+            default => abort(422),
+        };
+
+        $result = \App\Actions\Orders\ChangeOrderStatusAction::execute($target->id, $statusInt);
 
         if (!$result['success']) {
             $this->dispatch('alert', ['type' => 'error', 'message' => $result['message']]);
@@ -106,5 +98,21 @@ class OrderStatusScreen extends Component
         if (isset($result['sms_error'])) {
             $this->dispatch('alert', ['type' => 'error', 'message' => $result['sms_error'], 'title' => 'SMS Error']);
         }
+    }
+
+    private function visibleOrderQuery(): Builder
+    {
+        $query = Order::query();
+        $user = Auth::user();
+
+        if ($user->user_type != 1 && $user->viewable_staff_orders !== 'all') {
+            $viewableIds = [$user->id];
+            if (!empty($user->viewable_staff_orders)) {
+                $viewableIds = array_merge($viewableIds, explode(',', $user->viewable_staff_orders));
+            }
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query;
     }
 }

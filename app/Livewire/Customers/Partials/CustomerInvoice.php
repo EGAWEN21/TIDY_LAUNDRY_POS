@@ -8,7 +8,10 @@ use App\Models\Payment;
 use Livewire\Component;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Pagination\Cursor;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use App\Models\Translation;
+use Livewire\Attributes\Locked;
 
 class CustomerInvoice extends Component
 {
@@ -16,8 +19,12 @@ class CustomerInvoice extends Component
     protected $currentCursor;
     public $hasMorePages;
     public $customer;
+    #[Locked]
+    public $customer_id;
     public $orders;
     public $order;
+    #[Locked]
+    public $payment_order_id;
     public $amount_to_pay;
     public $note;
     public $balance;
@@ -37,7 +44,12 @@ class CustomerInvoice extends Component
 
     public function mount(Customer $customer)
     {
-        $this->customer = $customer;
+        if (!Gate::allows('customer_view')) {
+            abort(404);
+        }
+
+        $this->customer = $this->visibleCustomer($customer->id);
+        $this->customer_id = $this->customer->id;
         $this->orders = new EloquentCollection();
         $this->loadOrders();
         if (session()->has('selected_language')) { /* if session has selected laugage*/
@@ -49,8 +61,11 @@ class CustomerInvoice extends Component
 
     public function filterdata()
     {
-        $orders = Order::where('customer_id', $this->customer->id)->latest()->cursorPaginate(10, ['*'], 'cursor', Cursor::fromEncoded($this->nextCursor));
-        return $orders;
+        $customer = $this->visibleCustomer((int) $this->customer_id);
+
+        return Order::where('customer_id', $customer->id)
+            ->latest()
+            ->cursorPaginate(10, ['*'], 'cursor', Cursor::fromEncoded($this->nextCursor));
     }
 
     public function getGroupedOrders()
@@ -115,8 +130,11 @@ class CustomerInvoice extends Component
     /* get paid informatiion */
     public function payment($id)
     {
-        $this->order = Order::where('id', $id)->first();
-        $this->customer = Customer::where('id', $this->order->customer_id)->first();
+        abort_unless(Gate::allows('payment_create'), 403);
+
+        $this->customer = $this->visibleCustomer((int) $this->customer_id);
+        $this->order = Order::where('customer_id', $this->customer->id)->findOrFail((int) $id);
+        $this->payment_order_id = $this->order->id;
         $this->customer_name = $this->customer->name ?? null;
         $this->paid_amount = Payment::where('order_id', $this->order->id)->sum('received_amount');
         $this->balance = round($this->order->total - $this->paid_amount, 2);
@@ -126,13 +144,17 @@ class CustomerInvoice extends Component
     {
         $this->balance = '';
         $this->order = '';
-        $this->customer = '';
+        $this->payment_order_id = null;
         $this->note = '';
         $this->payment_mode = "";
     }
     /* add paymentinformation */
     public function addPayment()
     {
+        abort_unless(Gate::allows('payment_create'), 403);
+        $customer = $this->visibleCustomer((int) $this->customer_id);
+        $order = Order::where('customer_id', $customer->id)->findOrFail((int) $this->payment_order_id);
+
         $this->validate([
             'payment_mode' => 'required',
             'balance' => 'required|numeric'
@@ -140,7 +162,7 @@ class CustomerInvoice extends Component
 
         try {
             \App\Actions\Payments\ProcessPaymentAction::execute(
-                $this->order,
+                $order,
                 (float) $this->balance,
                 $this->payment_mode,
                 $this->note
@@ -151,5 +173,17 @@ class CustomerInvoice extends Component
         } catch (\Illuminate\Validation\ValidationException $e) {
             $this->addError('balance', $e->validator->errors()->first('payment_error') ?? $e->getMessage());
         }
+    }
+
+    private function visibleCustomer(int $customerId): Customer
+    {
+        $query = Customer::query()->whereKey($customerId);
+        $viewableIds = Auth::user()->getViewableCustomerUserIds();
+
+        if ($viewableIds !== 'all') {
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query->firstOrFail();
     }
 }

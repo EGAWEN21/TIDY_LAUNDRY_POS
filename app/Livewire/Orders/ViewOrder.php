@@ -12,10 +12,13 @@ use App\Models\OrderDetail;
 use App\Models\Payment;
 use App\Models\Translation;
 use Illuminate\Support\Facades\Auth;
+use Livewire\Attributes\Locked;
 
 class ViewOrder extends Component
 {
     public $order;
+    #[Locked]
+    public $order_id;
     public $orderdetails;
     public $orderaddons;
     public $lang;
@@ -45,16 +48,8 @@ class ViewOrder extends Component
         if (!\Illuminate\Support\Facades\Gate::allows('order_view')) {
             abort(404);
         }
-        if (Auth::user()->user_type == 1 || Auth::user()->viewable_staff_orders === 'all') {
-            $this->order = Order::where('id', $id)->first();
-        } else {
-            $viewable_ids = [Auth::user()->id];
-            if (!empty(Auth::user()->viewable_staff_orders)) {
-                $extra_ids = explode(',', Auth::user()->viewable_staff_orders);
-                $viewable_ids = array_merge($viewable_ids, $extra_ids);
-            }
-            $this->order = Order::whereIn('created_by', $viewable_ids)->where('id', $id)->first();
-        }
+        $this->order = $this->getViewableOrder((int) $id);
+        $this->order_id = $this->order->id;
         if ($this->order) {
             $this->current_delivery_date = \Carbon\Carbon::parse($this->order->delivery_date)->toDateString();
         }
@@ -100,9 +95,28 @@ class ViewOrder extends Component
             $this->lang = Translation::where('default', 1)->first();
         }
     }
+
+    private function getViewableOrder(int $orderId): Order
+    {
+        $query = Order::query();
+
+        if (Auth::user()->user_type != 1 && Auth::user()->viewable_staff_orders !== 'all') {
+            $viewableIds = [Auth::id()];
+            if (!empty(Auth::user()->viewable_staff_orders)) {
+                $viewableIds = array_merge($viewableIds, explode(',', Auth::user()->viewable_staff_orders));
+            }
+            $query->whereIn('created_by', $viewableIds);
+        }
+
+        return $query->findOrFail($orderId);
+    }
+
     /* add the payment */
     public function addPayment()
     {
+        abort_unless(\Illuminate\Support\Facades\Gate::allows('payment_create'), 403);
+        $order = $this->getViewableOrder((int) $this->order_id);
+
         $this->validate([
             'paid_amount'   => 'required|numeric',
             'payment_type'  => 'required',
@@ -110,14 +124,14 @@ class ViewOrder extends Component
 
         try {
             \App\Actions\Payments\ProcessPaymentAction::execute(
-                $this->order,
+                $order,
                 (float) $this->paid_amount,
                 $this->payment_type,
                 $this->notes
             );
 
-            $this->payments = Payment::where('order_id', $this->order->id)->get();
-            $this->balance = $this->order->total -  Payment::where('order_id', $this->order->id)->sum('received_amount');
+            $this->payments = Payment::where('order_id', $order->id)->get();
+            $this->balance = $order->total - Payment::where('order_id', $order->id)->sum('received_amount');
             $this->paid_amount = $this->balance;
             $this->notes = '';
             $this->payment_type = '';
@@ -135,7 +149,8 @@ class ViewOrder extends Component
             abort(404);
         }
 
-        $result = \App\Actions\Orders\ChangeOrderStatusAction::execute($this->order->id, $status);
+        $order = $this->getViewableOrder((int) $this->order_id);
+        $result = \App\Actions\Orders\ChangeOrderStatusAction::execute($order->id, $status);
 
         if (!$result['success']) {
             $this->dispatch('alert', ['type' => 'error', 'message' => $result['message']]);
@@ -155,9 +170,13 @@ class ViewOrder extends Component
 
     public function changeDeliveryDate()
     {
-        if ($this->order) {
-            $this->order->delivery_date = $this->current_delivery_date;
-            $this->order->save();
+        abort_unless(\Illuminate\Support\Facades\Gate::allows('order_edit'), 403);
+        $order = $this->getViewableOrder((int) $this->order_id);
+
+        if ($order) {
+            $order->delivery_date = $this->current_delivery_date;
+            $order->save();
+            $this->order = $order;
             $this->emit('closemodal');
             $this->dispatch(
                 'alert',
@@ -187,7 +206,8 @@ class ViewOrder extends Component
             return;
         }
 
-        $totalPayments = \App\Models\Payment::where('order_id', $this->order->id)->sum('received_amount');
+        $order = $this->getViewableOrder((int) $this->order_id);
+        $totalPayments = \App\Models\Payment::where('order_id', $order->id)->sum('received_amount');
 
         $allocations = [
             'original' => $totalPayments > 0 ? (float)$this->split_payment_original : 0,
@@ -196,7 +216,7 @@ class ViewOrder extends Component
 
         try {
             $newOrder = \App\Actions\Orders\SplitOrderAction::execute(
-                $this->order->id,
+                $order->id,
                 $this->selected_items_to_split,
                 $allocations,
                 Auth::id()
@@ -206,7 +226,7 @@ class ViewOrder extends Component
             $this->dispatch('alert', ['type' => 'success',  'message' => 'Order split successfully!']);
 
             // Redirect to the new order or refresh
-            return redirect()->route('order.view', $this->order->id);
+            return redirect()->route('order.view', $order->id);
 
         } catch (\Exception $e) {
             $this->dispatch('alert', ['type' => 'error',  'message' => $e->getMessage()]);

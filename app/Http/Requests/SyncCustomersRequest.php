@@ -18,7 +18,7 @@ class SyncCustomersRequest extends FormRequest
             'customers.*.name' => 'required|string|max:255',
             'customers.*.phone' => 'required|string|max:20',
             'customers.*.email' => 'nullable|email|max:255',
-            'customers.*.uuid' => 'nullable|string|uuid|max:36',
+            'customers.*.uuid' => 'required|string|uuid|max:36',
             'customers.*.tax_number' => 'nullable|string|max:50',
             'customers.*.address' => 'nullable|string|max:500',
         ];

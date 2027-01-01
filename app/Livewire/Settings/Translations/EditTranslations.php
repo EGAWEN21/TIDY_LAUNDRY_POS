@@ -4,6 +4,9 @@ namespace App\Livewire\Settings\Translations;
 
 use Livewire\Component;
 use App\Models\Translation;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 
 class EditTranslations extends Component
@@ -15,6 +18,7 @@ class EditTranslations extends Component
     public $translation;
     public $is_rtl;
     public $lang;
+    #[Locked]
     public $current_id;
     /* render the content */
     #[Title('Edit Translations')]
@@ -25,15 +29,11 @@ class EditTranslations extends Component
     /* process before mount */
     public function mount($id)
     {
-        $this->current_id = $id;
-        $translation = Translation::where('id', $id)->first();
-        if (!\Illuminate\Support\Facades\Gate::allows('translation_edit')) {
+        if (!Gate::allows('translation_edit')) {
             abort(404);
         }
-        /* if translation is not empty */
-        if (!$translation) {
-            abort(404);
-        }
+        $translation = Translation::findOrFail($id);
+        $this->current_id = $translation->id;
         $this->initialData();
         if (session()->has('selected_language')) {
             /* if the session has selected language */
@@ -46,7 +46,7 @@ class EditTranslations extends Component
     /* set initial Data */
     public function initialData()
     {
-        $translation = Translation::where('id', $this->current_id)->first();
+        $translation = Translation::findOrFail($this->current_id);
         $this->data = $translation->data;
         $this->name = $translation->name;
         $this->is_active = $translation->is_active;
@@ -57,29 +57,31 @@ class EditTranslations extends Component
     /* save the content */
     public function save()
     {
+        Gate::authorize('translation_edit');
         $this->validate([
             'name'  => 'required',
             'data.*' => 'required'
         ]);
-        if ($this->default && $this->translation->default == 0) {
-            Translation::where('default', 1)->update(
-                [
-                'default' => 0]
-            );
-        }
-        /* if active is 0 */
-        if (!$this->is_active) {
-            $this->default = 0;
-        }
-        if ($this->is_rtl == null || !$this->is_rtl) {
-            $this->is_rtl = 0;
-        }
-        $this->translation->name = $this->name;
-        $this->translation->data = $this->data;
-        $this->translation->is_active = $this->is_active;
-        $this->translation->default = $this->default;
-        $this->translation->is_rtl = $this->is_rtl;
-        $this->translation->save();
+        DB::transaction(function (): void {
+            $translation = Translation::query()->lockForUpdate()->findOrFail($this->current_id);
+            if ($this->default && $translation->default == 0) {
+                Translation::where('default', 1)->update(['default' => 0]);
+            }
+            /* if active is 0 */
+            if (!$this->is_active) {
+                $this->default = 0;
+            }
+            if ($this->is_rtl == null || !$this->is_rtl) {
+                $this->is_rtl = 0;
+            }
+            $translation->name = $this->name;
+            $translation->data = $this->data;
+            $translation->is_active = $this->is_active;
+            $translation->default = $this->default;
+            $translation->is_rtl = $this->is_rtl;
+            $translation->save();
+            $this->translation = $translation;
+        });
         return redirect('/admin/settings/translations');
     }
 }

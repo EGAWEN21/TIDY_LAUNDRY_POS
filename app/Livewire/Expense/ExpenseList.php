@@ -5,9 +5,13 @@ namespace App\Livewire\Expense;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use Carbon\Carbon;
 use App\Models\Expense;
+use App\Models\ExpenseCategory;
 use App\Models\Translation;
+use Illuminate\Database\Eloquent\Builder;
+use Livewire\Attributes\Locked;
 
 class ExpenseList extends Component
 {
@@ -23,6 +27,8 @@ class ExpenseList extends Component
     public $search;
     public $lang;
     public $expense;
+    #[Locked]
+    public $expense_id;
     public $editMode = false;
     /* validation rules */
     protected $rules = [
@@ -74,8 +80,10 @@ class ExpenseList extends Component
     /* store the expense details */
     public function store()
     {
+        Gate::authorize('expense_create');
         /* if edit mode is false */
         $this->validate();
+        $this->visibleExpenseCategories()->findOrFail($this->expense_category_id);
         $expense = new Expense();
         if ($this->tax_included == 1) {
             /* if tax is included */
@@ -144,8 +152,10 @@ class ExpenseList extends Component
     /* set the content to edit */
     public function edit($id)
     {
+        Gate::authorize('expense_edit');
         $this->editMode = true;
-        $this->expense = Expense::where('id', $id)->first();
+        $this->expense = $this->visibleExpenses()->findOrFail($id);
+        $this->expense_id = $this->expense->id;
         $this->expense_amount = $this->expense->expense_amount ;
         $this->expense_date = $this->expense->expense_date;
         $this->payment_mode = ($this->expense->payment_mode) ? $this->expense->payment_mode : 0;
@@ -157,27 +167,30 @@ class ExpenseList extends Component
     /* update expense */
     public function update()
     {
+        Gate::authorize('expense_edit');
         $this->validate();
+        $this->visibleExpenseCategories()->findOrFail($this->expense_category_id);
+        $expense = $this->visibleExpenses()->findOrFail($this->expense_id);
         if ($this->tax_included == 1) { /* if tax is included */
             $this->validate([
                 'tax_percentage' => 'required|numeric',
             ]);
         }
 
-        $this->expense->expense_category_id = $this->expense_category_id;
-        $this->expense->expense_amount = $this->expense_amount;
-        $this->expense->expense_date = $this->expense_date;
-        $this->expense->payment_mode = $this->payment_mode;
-        $this->expense->tax_included = ($this->tax_included);
+        $expense->expense_category_id = $this->expense_category_id;
+        $expense->expense_amount = $this->expense_amount;
+        $expense->expense_date = $this->expense_date;
+        $expense->payment_mode = $this->payment_mode;
+        $expense->tax_included = ($this->tax_included);
         if ($this->tax_included == 1) {
             /* if tax is included */
-            $this->expense->tax_percentage = $this->tax_percentage;
+            $expense->tax_percentage = $this->tax_percentage;
         } else {
             /* if tax is not included */
-            $this->expense->tax_percentage = 0;
+            $expense->tax_percentage = 0;
         }
-        $this->expense->note = $this->note;
-        $this->expense->save();
+        $expense->note = $this->note;
+        $expense->save();
         if (Auth::user()->user_type == 1) {
             $this->expenses = Expense::latest()->get();
         } else {
@@ -196,7 +209,8 @@ class ExpenseList extends Component
     /* expense delete */
     public function delete($id)
     {
-        $this->expense = Expense::where('id', $id)->delete();
+        Gate::authorize('expense_delete');
+        $this->visibleExpenses()->findOrFail($id)->delete();
         $this->dispatch(
             'alert',
             ['type' => 'success',  'message' => 'Expense deleted Successfully!']
@@ -206,5 +220,27 @@ class ExpenseList extends Component
         } else {
             $this->expenses = Expense::latest()->where('created_by', Auth::user()->id)->get();
         }
+    }
+
+    private function visibleExpenses(): Builder
+    {
+        $query = Expense::query();
+
+        if (Auth::user()->user_type != 1) {
+            $query->where('created_by', Auth::id());
+        }
+
+        return $query;
+    }
+
+    private function visibleExpenseCategories(): Builder
+    {
+        $query = ExpenseCategory::query();
+
+        if (Auth::user()->user_type != 1) {
+            $query->where('created_by', Auth::id());
+        }
+
+        return $query;
     }
 }

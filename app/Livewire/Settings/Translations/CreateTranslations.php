@@ -4,6 +4,8 @@ namespace App\Livewire\Settings\Translations;
 
 use Livewire\Component;
 use App\Models\Translation;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Title;
 
 class CreateTranslations extends Component
@@ -51,26 +53,26 @@ class CreateTranslations extends Component
     /* save the content */
     public function save()
     {
+        Gate::authorize('translation_create');
         $this->validate([
             'name'  => 'required',
             'data.*' => 'required'
         ]);
-        if ($this->default) {
-            Translation::where('default', 1)->update(
-                [
-                'default' => 0]
-            );
-        }
-        if ($this->is_rtl == null || !$this->is_rtl) {
-            $this->is_rtl = 0;
-        }
-        Translation::create([
-            'name'  => $this->name,
-            'is_active' => $this->is_active,
-            'default'   => $this->default,
-            'data'  => $this->data,
-            'is_rtl'    => $this->is_rtl,
-        ]);
+        DB::transaction(function (): void {
+            if ($this->default) {
+                Translation::where('default', 1)->update(['default' => 0]);
+            }
+            if ($this->is_rtl == null || !$this->is_rtl) {
+                $this->is_rtl = 0;
+            }
+            Translation::create([
+                'name' => $this->name,
+                'is_active' => $this->is_active,
+                'default' => $this->default,
+                'data' => $this->data,
+                'is_rtl' => $this->is_rtl,
+            ]);
+        });
         return redirect('/admin/settings/translations');
     }
 }

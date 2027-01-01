@@ -78,6 +78,7 @@ class SmsSettings extends Component
     }
     public function save()
     {
+        \Illuminate\Support\Facades\Gate::authorize('setting_sms');
         if ($this->enabled) {
             $this->validate([
                 'accountsid'    => 'required',
